@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <iostream>
 #include <iterator>
+#include <set>
 
 std::vector<RadioStation> stations;
 int gCurrentStation = -1, gPendingStation = -1;
@@ -49,7 +50,30 @@ int main()
     assert(!PlaySwitchClick(true, wheel));
     assert(PlaySwitchClick(true, false)); // opt-in keyboard/pad click
     assert(!PlaySwitchClick(false, false));
-    stations = {{"A","a.wav"},{"B","b.wav"},{"MP3 PLAYER",""}};
+    // Resolve actual station filenames once, not by the special MP3 PLAYER name.
+    // Exact configured file takes priority; fallback is limited to missing WAV/ADF.
+    const std::string game = "GTA3/";
+    std::set<std::string> files = {
+        game + "audio/HEAD.mp3", game + "audio/CLASS.wav", game + "audio/CLASS.mp3",
+        game + "audio/KJAH.mp3", game + "audio/Custom.mp3", game + "audio/RISE.adf",
+        game + "audio/RISE.mp3", game + "mod.v1/LIPS.mp3"
+    };
+    const auto exists = [&](const std::string& path) { return files.count(path) != 0; };
+    assert(ResolveStationFile(game, "audio/HEAD.wav", exists) == "audio/HEAD.mp3");
+    assert(ResolveStationFile(game, "audio/CLASS.wav", exists) == "audio/CLASS.wav");
+    assert(ResolveStationFile(game, "audio/KJAH.ADF", exists) == "audio/KJAH.mp3");
+    assert(ResolveStationFile(game, "audio/Custom.mp3", exists) == "audio/Custom.mp3");
+    assert(ResolveStationFile(game, "audio/RISE.adf", exists) == "audio/RISE.adf");
+    assert(ResolveStationFile(game, "mod.v1/LIPS.WaV", exists) == "mod.v1/LIPS.mp3");
+    assert(ResolveStationFile(game, "mod.v1/LIPS", exists) == "mod.v1/LIPS");
+    assert(ResolveStationFile(game, "audio/HEAD.ogg", exists) == "audio/HEAD.ogg");
+    assert(ResolveStationFile(game, "audio/MISSING.wav", exists) == "audio/MISSING.wav");
+    assert(ResolveStationFile(game, "audio/MISSING.mp3", exists) == "audio/MISSING.mp3");
+    assert(ResolveStationFile(game, "", exists).empty());
+
+    // A normal named MP3 station is valid for traffic and inherited by the
+    // player. Only the separate folder-based MP3 PLAYER is player-only.
+    stations = {{"A","a.wav"},{"B","audio/HEAD.mp3"},{"MP3 PLAYER",""}};
     CVehicle a{90, 0x101}, b{91,0x201}, police{116,0x301};
     CPools::live = {{a.handle,&a},{b.handle,&b},{police.handle,&police}};
     gVehicleStationMap[90] = {1};
@@ -96,5 +120,5 @@ int main()
     assert(!LoadDecryptedAdf(path, got, [&](){return ++calls >= 4;}));
     std::remove(path.c_str());
     assert(!LoadDecryptedAdf(path, got, [](){return false;}));
-    std::cout << "PASS: early exit and silent scroll, native III tuning IDs, police isolation, actual per-vehicle NPC handoff, pending/off, recycled handles, MP3-only, chunked ADF cancellation\n";
+    std::cout << "PASS: early exit and silent scroll, native III tuning IDs, police isolation, actual per-vehicle NPC handoff, pending/off, recycled handles, MP3 station resolution/inheritance, MP3-only, chunked ADF cancellation\n";
 }

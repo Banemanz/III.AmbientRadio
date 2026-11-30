@@ -818,6 +818,7 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "RadioSwitchNextPad=0\n\n";
 
     out << "[STATIONS]\n";
+    out << "# Use .wav, .adf or .mp3 station files; a missing WAV/ADF falls back to a same-name MP3.\n";
     out << "HEAD RADIO | audio\\HEAD.wav\n";
     out << "DOUBLE CLEF FM | audio\\CLASS.wav\n";
     out << "K-JAH | audio\\KJAH.wav\n";
@@ -1031,6 +1032,12 @@ static void LoadINI()
         if (station.name.size() >= 2 && station.name.front() == '"' && station.name.back() == '"')
             station.name = station.name.substr(1, station.name.size() - 2);
 
+        // Keep station indices and names unchanged. Resolve before publishing to
+        // the two playback paths; existing explicit WAV/ADF/MP3 files win.
+        const std::string configuredFile = station.file;
+        station.file = ResolveStationFile(gGameFolder, configuredFile, FileExists);
+        if (station.file != configuredFile)
+            gLog << "Station MP3 fallback: " << configuredFile << " -> " << station.file << std::endl;
         stations.push_back(station);
         gLog << "Station " << stations.size() << ": [" << station.name << "] -> [" << station.file << "]" << std::endl;
     }

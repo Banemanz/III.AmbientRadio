@@ -95,6 +95,14 @@ require("GetAmbientStationForVehicle" in ambient and "GetStationForVehicle(pVehi
         and "SaveAssignment(vehicle, station, true)" in vehicles and "CPools::GetVehicle(handle)" in vehicles
         and "gAmbientVehicle == pVehicle" not in vehicles,
         "NPC assignment is persistent across audibility/entry, independent of event ordering")
+require("station.file = ResolveStationFile(gGameFolder, configuredFile, FileExists);" in main and
+        main.index("station.file = ResolveStationFile") < main.index("stations.push_back(station)"),
+        "Resolve station MP3 fallback once, before either playback path can see it")
+require("gGameFolder + stations[index].file" in main and
+        "gGameFolder + stations[stationIndex].file" in ambient and
+        "BASS_StreamCreateFile(FALSE, fullPath.c_str(), 0, 0, BASS_SAMPLE_LOOP)" in main and
+        re.search(r"BASS_StreamCreateFile\(FALSE, fullPath.c_str\(\), 0, 0,\s*BASS_SAMPLE_LOOP\)", ambient),
+        "Single-file MP3 stations must use the same looping disk-stream path in both radios")
 require("LoadDecryptedAdf" in main and "LoadDecryptedAdf" in ambient,
         "Both workers use cancellable, bounded-chunk ADF reads")
 require("gAmbientVehicleRef != sCachedVehicleRef" in ambient and
