@@ -5,6 +5,7 @@ GTA III executable, game audio archives or runtime to exercise native hooks.
 """
 from pathlib import Path
 import re
+import ast
 import struct
 
 root = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ require("gRadioSwitchSfx = false" in main,
 require("if (!gPlayerInVehicle || !IsRadioSeated(player)" in main,
         "Radio banner should not appear on foot")
 require("if (!inVehicle || vehicleRef != gActiveVehicleRef)" in main and
-        main.index("// Process exit BEFORE") < main.index("// Pause the new radio") < main.index("if (gWasInVehicle && gWaitingToPlay"),
+        main.index("// Process exit BEFORE") < main.index("// Pause gameplay radio") < main.index("if (gWasInVehicle && gWaitingToPlay"),
         "Exit must run before queued playback")
 require("plugin::CallMethod<0x5680E0" not in main,
         "Do not stop shared streamed audio channel zero every frame")
@@ -95,14 +96,6 @@ require("GetAmbientStationForVehicle" in ambient and "GetStationForVehicle(pVehi
         and "SaveAssignment(vehicle, station, true)" in vehicles and "CPools::GetVehicle(handle)" in vehicles
         and "gAmbientVehicle == pVehicle" not in vehicles,
         "NPC assignment is persistent across audibility/entry, independent of event ordering")
-require("station.file = ResolveStationFile(gGameFolder, configuredFile, FileExists);" in main and
-        main.index("station.file = ResolveStationFile") < main.index("stations.push_back(station)"),
-        "Resolve station MP3 fallback once, before either playback path can see it")
-require("gGameFolder + stations[index].file" in main and
-        "gGameFolder + stations[stationIndex].file" in ambient and
-        "BASS_StreamCreateFile(FALSE, fullPath.c_str(), 0, 0, BASS_SAMPLE_LOOP)" in main and
-        re.search(r"BASS_StreamCreateFile\(FALSE, fullPath.c_str\(\), 0, 0,\s*BASS_SAMPLE_LOOP\)", ambient),
-        "Single-file MP3 stations must use the same looping disk-stream path in both radios")
 require("LoadDecryptedAdf" in main and "LoadDecryptedAdf" in ambient,
         "Both workers use cancellable, bounded-chunk ADF reads")
 require("gAmbientVehicleRef != sCachedVehicleRef" in ambient and
@@ -115,7 +108,7 @@ require("bool inVehicle = IsRadioSeated(pPlayer)" in main and
         "IsRadioSeated(player)" in switch and "IsRadioSeated(player)" in ambient and
         "PEDSTATE_EXIT_CAR" in occupancy and "PEDSTATE_DRAG_FROM_CAR" in occupancy,
         "All player radio, input, and ambience paths must respect exit animation")
-exit_block = main[main.index("// Process exit BEFORE"):main.index("// Pause the new radio")]
+exit_block = main[main.index("// Process exit BEFORE"):main.index("// Pause gameplay radio")]
 require(exit_block.index("StopRadio();") < exit_block.index("OnPlayerExitVehicle(previous);") and
         "CancelPendingStationLoad();" in exit_block and "gWasPaused = false;" in exit_block,
         "Stop audio before exit bookkeeping, stale work and pause resume")
@@ -130,6 +123,37 @@ require("RadioPolicy::PlaySwitchClick(gRadioSwitchSfx, fromWheel)" in main and
 require("gRetuneCounter = 0;" in main and
         main.index("gRetuneCounter = 0;") < main.index("RadioPolicy::NativeRadioTrack(gMusicManager.m_nCurrentStreamedSound)"),
         "Clear stale native retune crackle even when stock stream is already OFF")
+# GTA III audio settings owns its preview separately from in-vehicle audio.
+require(all(address in switch for address in ("0x4869FF", "0x4875F4", "0x4877B0", "0x487C08", "0x4881A6",
+        "0x48711A", "0x487CD2", "0x4888DF", "0x48C8A4", "0x48E721")) and
+        "InstallMenuPreviewHooks();" in switch and
+        "self->StopFrontEndTrack();" in switch and
+        "self->PlayFrontEndTrack(track, loop);" in switch and
+        "self->Process();\n    UpdateRadioMenuPreview();" in switch,
+        "Hook the actual native preview, stop, and frontend/pause process CALL sites")
+preview = main[main.index("struct MenuPreviewAudio"):main.index("class NoRadioPlugin")]
+require("MENUPAGE_SOUND_SETTINGS" in preview and "MenuPreviewAllowed" in preview and
+        "if (!IsSoundSettingsPreview())" in preview and "StopRadioMenuPreview();" in preview,
+        "Preview must stop outside the audio settings page and on load/restart")
+require("gGameFolder + stations[station].file" in preview and "ResolveStationFile" not in main and
+        "BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_SAMPLE_LOOP)" in preview,
+        "Use exact configured MP3/WAV station file, not a native stream or extension fallback")
+require("gMenuPreviewActive" in preview and "gActiveStreamBuffer" not in preview and
+        "gCurrentStation =" not in preview and "gPendingStation =" not in preview and
+        "StationTimelineMs(station, false)" in preview and
+        "gMenuPreviewGeneration.fetch_add" in preview and "if (!cancelled()) gMenuPreviewReady" in preview,
+        "Independent preview channel, no gameplay retune and stale-worker publication guard")
+require("if (stream) BASS_StreamFree(stream)" in preview and
+        "LoadDecryptedAdf(path, audio->adfBuffer, cancelled)" in preview,
+        "Borrowed ADF preview storage survives its stream and can be cancelled")
+require(preview.index("PauseAmbientForMenuPreview();", preview.index("void UpdateRadioMenuPreview()")) <
+        preview.index("BASS_ChannelPlay(gMenuPreviewActive->stream") and
+        "BASS_ChannelPause(gStream)" in preview and "RadioVolume(volume)" in preview,
+        "Pause gameplay sound before preview and apply live volume slider")
+default_ini = main[main.index("static bool GenerateDefaultINI("):main.index("static void LoadINI()")]
+generated = "".join(ast.literal_eval(x) for x in re.findall(r'out << ("(?:[^"\\]|\\.)*");', default_ini))
+require(generated == (root / "III.AmbientRadio.ini.example").read_text(encoding="utf-8"),
+        "Annotated INI example must match generated defaults")
 binary = root / "bin/GTA3/Release/III.AmbientRadio.asi"
 if binary.exists():
     data = binary.read_bytes()

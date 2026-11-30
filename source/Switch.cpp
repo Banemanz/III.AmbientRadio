@@ -343,6 +343,64 @@ static void InstallNativeTuningHooks()
     }
 }
 
+// The native audio settings screen sends station IDs to PlayFrontEndTrack,
+// which otherwise bypasses the configured files and our BASS decoder.
+// Patch only the verified menu CALL sites, preserving all mission/frontend
+// music outside the radio preview (including the native MP3 PLAYER slot).
+extern bool RequestRadioMenuPreview(unsigned char nativeStation);
+extern void StopRadioMenuPreview();
+extern void UpdateRadioMenuPreview();
+
+static bool gMenuPreviewHooksInstalled = false;
+
+static void __fastcall Hook_MenuPlayFrontEndTrack(cDMAudio* self, void*, unsigned char track, unsigned char loop)
+{
+    if (loop && RequestRadioMenuPreview(track)) {
+        self->StopFrontEndTrack(); // stop any prior native menu sample
+        return;
+    }
+    StopRadioMenuPreview();
+    self->PlayFrontEndTrack(track, loop); // unconfigured/non-radio/native playlist
+}
+
+static void __fastcall Hook_MenuStopFrontEndTrack(cDMAudio* self, void*)
+{
+    StopRadioMenuPreview();
+    self->StopFrontEndTrack();
+}
+
+static void __fastcall Hook_MenuProcess(CMenuManager* self, void*)
+{
+    self->Process();
+    UpdateRadioMenuPreview(); // pause menu AND main frontend, even with no player
+}
+
+static void InstallMenuPreviewHooks()
+{
+    // Verified against the original 1.0 US IDB: icon click, restore defaults,
+    // sound-page entry, select, left/right; back/exit; game and frontend ticks.
+    const unsigned playSites[] = {0x4869FF, 0x4875F4, 0x4877B0, 0x487C08, 0x4881A6};
+    const unsigned stopSites[] = {0x48711A, 0x487CD2, 0x4888DF};
+    const unsigned processSites[] = {0x48C8A4, 0x48E721};
+    const auto matches = [](unsigned address, unsigned original) {
+        BYTE actual[5]{};
+        BYTE expected[5]{0xE8};
+        const int relative = static_cast<int>(original) - static_cast<int>(address + 5);
+        std::memcpy(expected + 1, &relative, sizeof(relative));
+        injector::ReadMemoryRaw(address, actual, sizeof(actual), true);
+        return std::memcmp(actual, expected, sizeof(actual)) == 0;
+    };
+    // All-or-nothing avoids mixing native and custom previews when another
+    // menu plugin owns one of the paths. Never patch the function entries.
+    for (unsigned address : playSites) if (!matches(address, 0x57CC80)) return;
+    for (unsigned address : stopSites) if (!matches(address, 0x57CCB0)) return;
+    for (unsigned address : processSites) if (!matches(address, 0x485100)) return;
+    for (unsigned address : playSites) injector::MakeCALL(address, Hook_MenuPlayFrontEndTrack, true);
+    for (unsigned address : stopSites) injector::MakeCALL(address, Hook_MenuStopFrontEndTrack, true);
+    for (unsigned address : processSites) injector::MakeCALL(address, Hook_MenuProcess, true);
+    gMenuPreviewHooksInstalled = true;
+}
+
 // ---- Native GTA III bridge-announcement interception ----
 // GTA III does not have VC's opcode 057D. The industrial/commercial-passed
 // opcodes call cDMAudio::PlayRadioAnnouncement(13/14) at 0x57CC60.
@@ -469,6 +527,7 @@ public:
         ApplyRadioSuppression(true);
         InstallNativeTuningHooks();
         InstallEarlyWheelHook();
+        InstallMenuPreviewHooks();
 
         // Watch the sole CRunningScript::Process -> ProcessOneCommand call for
         // opcodes 041E (mission radio-station changes),
@@ -495,6 +554,8 @@ public:
                     gLog << "RadioHooks: pre-mapping scroll capture "
                         << (gEarlyWheelHookInstalled ? "ACTIVE" : "signature mismatch (late fallback)")
                         << std::endl;
+                    gLog << "RadioHooks: configured audio-settings preview "
+                        << (gMenuPreviewHooksInstalled ? "ACTIVE" : "signature mismatch (native preview retained)") << std::endl;
                     gLog << "RadioHooks: native radio suppression; GTA III bridge hook at 0x57CC60 "
                          << (gScriptIntegrationEnabled ? "ACTIVE" : "DISABLED") << std::endl;
                     gLog.flush();

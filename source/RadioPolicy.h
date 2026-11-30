@@ -59,6 +59,15 @@ inline int MapScriptStation(int native, int count, int mp3) {
     if (native >= 0 && native < NativeMp3 && native < count && native != mp3) return native;
     return Unassigned; // police/native announcements never index custom stations
 }
+// The stock audio-settings screen exposes nine fixed broadcast slots (0..8).
+// Its optional folder-based MP3 PLAYER and non-radio frontend tracks are native.
+inline int MenuPreviewStation(int native, int count, int mp3) {
+    return native >= 0 && native < NativeMp3 && native < count && native != mp3
+        ? native : Unassigned;
+}
+inline bool MenuPreviewAllowed(bool menuActive, bool soundPage, bool loadingOrRestarting) {
+    return menuActive && soundPage && !loadingOrRestarting;
+}
 inline bool NativeRadioTrack(int native) { return native >= 0 && native <= NativePolice; }
 inline bool SuppressNativeTuning(bool noRadio, bool policeVehicle, bool customPolice) {
     return noRadio || !policeVehicle || customPolice;

@@ -14,9 +14,9 @@ Place `III.AmbientRadio.asi` and `bass.dll` in GTA III's `scripts` folder (or an
 
 `[SETTINGS]` includes ambient-radio EQ/compression/reverb options, `ScriptIntegration`, and `RadioSwitchSfx` (optional keyboard/controller click; default off; scroll is always silent). `[CONTROLS]` configures keyboard/controller radio switching. Existing INIs remain compatible. **AmbientRadioDistance defaults to 20.0 game units** for new INIs and absent settings. If your existing INI says `AmbientRadioDistance=60.0`, change that line to `AmbientRadioDistance=20.0`; the mod intentionally never overwrites your configuration.
 
-## MP3 station files
+## Station files and audio settings
 
-Regular stations support WAV, ADF and MP3, including for nearby NPC vehicles. For example, in `III.AmbientRadio.ini`:
+`[STATIONS]` accepts exact paths to WAV, MP3 and ADF files. For example:
 
 ```ini
 [STATIONS]
@@ -24,9 +24,7 @@ HEAD RADIO | audio\HEAD.mp3
 DOUBLE CLEF FM | audio\CLASS.wav
 ```
 
-Edit the existing station lines rather than adding another section. You can mix formats. If a configured WAV or ADF is missing, a same-name MP3 in the same directory is picked automatically (e.g. `audio\HEAD.wav` → `audio\HEAD.mp3`). If both files exist, the explicitly configured file wins. Restart GTA III after changing station files. Existing INIs are not rewritten.
-
-Single-file MP3 stations loop and use the existing radio timeline like other station files. The separate `MP3 PLAYER` playlist from the game's `mp3` folder remains player-only.
+Keep the first nine entries in the stock GTA III station order shown in the generated INI. The stock audio settings menu now previews those configured station files through BASS, including MP3 replacements, and responds to the Music Volume slider. It stops when leaving the audio settings screen; the gameplay radio remains paused during the menu. The menu's native nine broadcast slots and optional native MP3 PLAYER selection are unchanged; additional custom stations remain selectable in gameplay only. Paths are used exactly as written (no extension fallback). New INIs have comments explaining every setting. The included `III.AmbientRadio.ini.example` is a reference for existing installations; existing files are never overwritten.
 
 ## What this branch changes
 
@@ -46,11 +44,11 @@ Single-file MP3 stations loop and use the existing radio timeline like other sta
 The Actions build can verify compilation, not actual GTA III audio. Test with one copy of the ASI loaded:
 
 1. Walk on foot, scroll the mouse wheel and press the radio key: no radio starts, no HUD station text appears, and weapon switching remains functional.
-2. Enter a normal car, switch stations quickly (including ADF and MP3 files (explicit paths and missing-WAV MP3 fallback)), and exit immediately while a station is still loading: no music during the exit/door-closing animation, stale station audio, or static artifacts. Try being dragged out of a vehicle, and both wheel directions with `RadioSwitchSfx=0` and `1`; verify no unexpected car sounds or other mapped inputs.
+2. Enter a normal car, switch stations quickly (including ADF and MP3 files), and exit immediately while a station is still loading: no music during the exit/door-closing animation, stale station audio, or static artifacts. Try being dragged out of a vehicle, and both wheel directions with `RadioSwitchSfx=0` and `1`; verify no unexpected car sounds or other mapped inputs.
 3. With `RadioAutoTune` both on and off, approach a car playing a known station, pass a second car playing a different station, then enter the first car. The inherited station should match the first car, continuing the shared broadcast. Switch to another station or RADIO OFF, exit and re-enter; confirm persistence with auto-tune off.
 4. While a custom station is ON in a civilian car, confirm no stock police dispatch or second station is audible; cycle all stations including MP3 and RADIO OFF. Try F9. Enter a real police car and verify legitimate dispatch, with and without a usable `audio/police.mp3`.
 5. Trigger a mission-passed tune and story bridge unlock while in a normal car. Check both `COMOPEN.WAV` and `SUBOPEN.WAV` and optional MP3 overrides.
-6. Test police/emergency and `[NORADIO]` vehicles, cutscenes, audio menu pause/resume, new game and save loading.
+6. Test police/emergency and `[NORADIO]` vehicles, cutscenes, new game and save loading. Open Audio Settings on foot and in a car, select an explicitly configured MP3 station, adjust Music Volume, switch between WAV/ADF/MP3 slots rapidly, leave the sound page, and resume gameplay. No duplicate native radio or preview after leaving the menu.
 7. Stand near several NPC-driven vehicles, approach, pass, turn around and enter one. Check the 20-unit range, distance rolloff, panning, and station handoff.
 8. Review `III.AmbientRadio.log` for missing BASS files, failed decoder streams, native-hook signature mismatches or unexpected reloads.
 

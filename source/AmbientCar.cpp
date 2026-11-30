@@ -309,6 +309,16 @@ static CVehicle* ResolveAmbientVehicle(int handle, CVehicle* playerVehicle, CPla
         vehicle->m_pDriver != player && CanVehiclePlayAmbient(vehicle) ? vehicle : nullptr;
 }
 
+// Called by the frontend preview before it starts, including when menu
+// processing precedes the normal gameplay event.
+void PauseAmbientForMenuPreview()
+{
+    if (gAmbientStream && !gAmbientWasPaused) {
+        BASS_ChannelPause(gAmbientStream);
+        gAmbientWasPaused = true;
+    }
+}
+
 static void ProcessAmbientRadio()
 {
     CPlayerPed* player = FindPlayerPed();
@@ -333,10 +343,7 @@ static void ProcessAmbientRadio()
         StopAmbientStream();
 
     if (FrontEndMenuManager.m_bMenuActive || CCutsceneMgr::ms_running || TheCamera.m_bWideScreenOn) {
-        if (gAmbientStream && !gAmbientWasPaused) {
-            BASS_ChannelPause(gAmbientStream);
-            gAmbientWasPaused = true;
-        }
+        PauseAmbientForMenuPreview();
         return;
     }
 
