@@ -827,8 +827,10 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "RadioAutoTune=0\n";
     out << "# 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.\n";
     out << "RadioIconHud=0\n";
-    out << "# 1 gives native radio logos the same untinted artwork and white selection square as PNGs; 0 restores vanilla highlighting.\n";
+    out << "# 1 keeps all menu logos in full color; 0 uses vanilla red tint until selected, with no selection square.\n";
     out << "MenuRadioUniformHighlight=1\n";
+    out << "# 1 draws a white square around the selected station in full-color mode; 0 hides it. Ignored in vanilla mode.\n";
+    out << "MenuRadioSelectionSquare=1\n";
     out << "# Icon size as a fraction of screen height (0.10 = 10%).\n";
     out << "RadioIconScale=0.10\n";
     out << "# Icon top position as a fraction of screen height (0.05 = 5%).\n";

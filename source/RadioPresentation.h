@@ -22,22 +22,27 @@ inline const char* StockName(int station) {
     };
     return station >= 0 && station < RadioPolicy::NativeMp3 ? names[station] : "";
 }
-// One setting controls both RGB normalization and the selection outline.
-// Keep the custom PNG look regardless of the setting; only stock fallback
-// sprites need the opt-out for original game highlighting.
+// Match the original game's RGBA values in vanilla mode. Uniform mode
+// keeps the same opacity contrast, but does not multiply the artwork by red.
+// Its optional selection outline is never drawn in vanilla mode.
 struct LogoHighlight {
     unsigned char r, g, b, a;
     bool outline;
 };
-inline LogoHighlight UniformLogoHighlight(bool selected) {
-    return {255,255,255,static_cast<unsigned char>(selected ? 255 : 180),selected};
+inline LogoHighlight MenuLogoHighlight(bool uniform, bool selectionSquare, bool selected) {
+    const auto alpha = static_cast<unsigned char>(selected ? 255 : 180);
+    return uniform || selected
+        ? LogoHighlight{255,255,255,alpha,uniform && selectionSquare && selected}
+        : LogoHighlight{255,0,0,alpha,false};
 }
-inline LogoHighlight NativeLogoHighlight(bool uniform, bool selected, LogoHighlight original) {
-    return uniform ? UniformLogoHighlight(selected) : original;
+inline LogoHighlight NativeLogoHighlight(bool uniform, bool selectionSquare, bool selected,
+                                         LogoHighlight original) {
+    return uniform ? MenuLogoHighlight(true, selectionSquare, selected) : original;
 }
 inline constexpr bool DefaultUniformMenuHighlight = true;
-inline bool ReadUniformMenuHighlight(const std::string& value) {
-    return value == "0" ? false : DefaultUniformMenuHighlight;
+inline constexpr bool DefaultMenuSelectionSquare = true;
+inline bool ReadDefaultOnMenuOption(const std::string& value) {
+    return value != "0";
 }
 // A mapping accepts both the documented basename and a literal .png filename.
 inline std::string TextureBasename(std::string texture) {

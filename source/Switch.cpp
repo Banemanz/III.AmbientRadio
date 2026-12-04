@@ -356,8 +356,9 @@ extern void UpdateRadioMenuPreview();
 extern int RadioMenuStationCount();
 extern const std::string& RadioMenuStationName(int station);
 extern bool UseUniformMenuRadioHighlight();
+extern bool UseMenuRadioSelectionSquare();
 extern bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
-                                 float w, float h, unsigned char alpha);
+                                 float w, float h, const CRGBA& modulation);
 
 static bool gMenuPreviewHooksInstalled = false;
 static int gMenuSelection = RadioPolicy::Unassigned;
@@ -475,9 +476,15 @@ static wchar_t* __fastcall Hook_MenuStationText(CText* self, void*, const char* 
 static void DrawMenuNameTile(const std::string& name, Rect rect, bool selected)
 {
     const float padX = rect.w/30.0f, padY = rect.h/30.0f;
-    const CRGBA edge = selected ? CRGBA(255,255,255,255) : CRGBA(180,70,70,170);
-    CSprite2d::DrawRect(CRect(rect.x+padX, rect.y+padY,
-                            rect.x+rect.w-padX, rect.y+rect.h-padY), edge);
+    const bool uniform = UseUniformMenuRadioHighlight();
+    const auto style = RadioPresentation::MenuLogoHighlight(uniform, UseMenuRadioSelectionSquare(), selected);
+    // Name tiles have no actual artwork. Keep their background legible, but
+    // only draw a white border when the same policy would outline a logo.
+    if (uniform) {
+        const CRGBA edge = style.outline ? CRGBA(255,255,255,255) : CRGBA(180,70,70,170);
+        CSprite2d::DrawRect(CRect(rect.x+padX, rect.y+padY,
+                                rect.x+rect.w-padX, rect.y+rect.h-padY), edge);
+    }
     CSprite2d::DrawRect(CRect(rect.x+padX*2, rect.y+padY*2,
                             rect.x+rect.w-padX*2, rect.y+rect.h-padY*2), CRGBA(16,16,16,190));
 
@@ -491,7 +498,9 @@ static void DrawMenuNameTile(const std::string& name, Rect rect, bool selected)
     CFont::SetSlant(0.0f);
     CFont::SetDropShadowPosition(0);
     CFont::SetAlphaFade(255.0f);
-    CFont::SetColor(selected ? CRGBA(255,255,255,255) : CRGBA(235,180,180,220));
+    CFont::SetColor(uniform
+        ? (selected ? CRGBA(255,255,255,255) : CRGBA(235,180,180,220))
+        : CRGBA(style.r,style.g,style.b,style.a));
     const float available = rect.w - padX*6;
     CFont::SetCentreSize(rect.w);
     const std::string label = RadioPresentation::SafeLabel(name, 24);
@@ -534,9 +543,10 @@ static void DrawMenuSelectionOutline(Rect rect)
 static bool TryDrawMenuLogo(const std::string& name, Rect rect, bool selected)
 {
     const float px = rect.w/15.0f, py = rect.h/15.0f;
-    const auto style = RadioPresentation::UniformLogoHighlight(selected);
+    const auto style = RadioPresentation::MenuLogoHighlight(UseUniformMenuRadioHighlight(),
+        UseMenuRadioSelectionSquare(), selected);
     if (!DrawRadioStationLogo(name, rect.x+px, rect.y+py, rect.w-2*px,
-                              rect.h-2*py, style.a))
+                              rect.h-2*py, CRGBA(style.r,style.g,style.b,style.a)))
         return false;
     if (style.outline) DrawMenuSelectionOutline(rect);
     return true;
@@ -547,7 +557,7 @@ static bool TryDrawMenuLogo(const std::string& name, Rect rect, bool selected)
 static void DrawMenuNativeLogo(CSprite2d* sprite, Rect rect, bool selected, const CRGBA& original)
 {
     const auto style = RadioPresentation::NativeLogoHighlight(UseUniformMenuRadioHighlight(),
-        selected, {original.r,original.g,original.b,original.a,false});
+        UseMenuRadioSelectionSquare(), selected, {original.r,original.g,original.b,original.a,false});
     sprite->Draw(rect.x,rect.y,rect.w,rect.h,CRGBA(style.r,style.g,style.b,style.a));
     if (style.outline) DrawMenuSelectionOutline(rect);
 }

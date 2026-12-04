@@ -77,25 +77,36 @@ int main()
     assert(TextureBasename("doubleclef.PNG") == "doubleclef");
     assert(TextureBasename("gamefm") == "gamefm");
     assert(TextureBasename("chatter.png") == "chatter");
-    assert(DefaultUniformMenuHighlight);
-    assert(ReadUniformMenuHighlight("1") && ReadUniformMenuHighlight("") &&
-           ReadUniformMenuHighlight("invalid") && !ReadUniformMenuHighlight("0"));
-    // Native RGB recoloring is removed for both highlight states. The exact
-    // prior color and lack of outline are retained when the one switch is off.
-    for (int slot : {1, 5, 8}) {
-        assert(UsesStockLogo(slot, StockName(slot)));
-        for (bool selected : {false, true}) {
-            LogoHighlight old = selected ? LogoHighlight{255,255,255,255,false} :
-                                           LogoHighlight{255,0,0,180,false};
-            const auto normalized = NativeLogoHighlight(true, selected, old);
-            const auto png = UniformLogoHighlight(selected);
-            assert(normalized.r == 255 && normalized.g == 255 && normalized.b == 255);
-            assert(normalized.a == png.a && normalized.outline == selected);
-            const auto vanilla = NativeLogoHighlight(false, selected, old);
-            assert(vanilla.r == old.r && vanilla.g == old.g && vanilla.b == old.b &&
-                   vanilla.a == old.a && !vanilla.outline);
+    assert(DefaultUniformMenuHighlight && DefaultMenuSelectionSquare);
+    assert(ReadDefaultOnMenuOption("1") && ReadDefaultOnMenuOption("") &&
+           ReadDefaultOnMenuOption("invalid") && !ReadDefaultOnMenuOption("0"));
+    // All nine native slots and arbitrary additional PNG slots use the same
+    // vanilla red/white or full-colour policy. In vanilla mode the square is
+    // always off even when the separate selection-square setting is on.
+    for (bool uniform : {false, true}) for (bool square : {false, true}) {
+        for (int station = 0; station < 20; ++station) {
+            for (int selection = 0; selection < 20; ++selection) {
+                const bool selected = station == selection;
+                const auto style = MenuLogoHighlight(uniform, square, selected);
+                const unsigned char expectedAlpha = selected ? 255 : 180;
+                const unsigned char expectedGB = uniform || selected ? 255 : 0;
+                assert(style.r == 255 && style.g == expectedGB && style.b == expectedGB);
+                assert(style.a == expectedAlpha);
+                assert(style.outline == (uniform && square && selected));
+                if (station < NativeMp3) {
+                    LogoHighlight old = selected ? LogoHighlight{255,255,255,255,false}
+                                                 : LogoHighlight{255,0,0,180,false};
+                    const auto native = NativeLogoHighlight(uniform,square,selected,old);
+                    assert(native.r == style.r && native.g == style.g && native.b == style.b &&
+                           native.a == style.a && native.outline == style.outline);
+                }
+            }
         }
     }
+    // Vanilla fallback preserves any original frontend modulation exactly.
+    const auto passthrough = NativeLogoHighlight(false,true,false,{19,31,47,100,false});
+    assert(passthrough.r == 19 && passthrough.g == 31 && passthrough.b == 47 &&
+           passthrough.a == 100 && !passthrough.outline);
     assert(IconCandidates("RADIO OFF").back() == "radiooff");
     assert(IconCandidates("MP3 PLAYER").back() == "player");
     assert(SafeLabel("FROG~r~ FM\n") == "FROG r  FM ");

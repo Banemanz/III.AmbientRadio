@@ -22,6 +22,7 @@ static bool  gConfigRead = false; // read settings once
 static bool  gTried = false;     // PNG load attempted (once)
 static bool  gEnabled = false;   // [SETTINGS] RadioIconHud
 static bool  gUniformMenuHighlight = RadioPresentation::DefaultUniformMenuHighlight;
+static bool  gMenuSelectionSquare = RadioPresentation::DefaultMenuSelectionSquare;
 static float gIconScale = 0.10f; // size as a fraction of screen height
 static float gIconY = 0.05f;     // top position as a fraction of screen height
 
@@ -74,7 +75,9 @@ static bool ReadIniConfig()
             if (lk == "radioiconhud" && !v.empty())
                 flag = (atoi(v.c_str()) != 0);
             else if (lk == "menuradiouniformhighlight" && !v.empty())
-                gUniformMenuHighlight = RadioPresentation::ReadUniformMenuHighlight(v);
+                gUniformMenuHighlight = RadioPresentation::ReadDefaultOnMenuOption(v);
+            else if (lk == "menuradioselectionsquare" && !v.empty())
+                gMenuSelectionSquare = RadioPresentation::ReadDefaultOnMenuOption(v);
             else if (lk == "radioiconscale" && !v.empty())
                 gIconScale = (float)atof(v.c_str());
             else if (lk == "radioicony" && !v.empty())
@@ -101,13 +104,22 @@ static void EnsureConfig()
     if (gIconScale > 0.6f)  gIconScale = 0.6f;
     if (gIconY < 0.0f)  gIconY = 0.0f;
     if (gIconY > 0.85f) gIconY = 0.85f;
-    gLog << "RadioIcons: MenuRadioUniformHighlight=" << int(gUniformMenuHighlight) << std::endl;
+    gLog << "RadioIcons: MenuRadioUniformHighlight=" << int(gUniformMenuHighlight)
+         << ", MenuRadioSelectionSquare=" << int(gMenuSelectionSquare)
+         << " (effective square=" << int(gUniformMenuHighlight && gMenuSelectionSquare)
+         << ")" << std::endl;
 }
 
 bool UseUniformMenuRadioHighlight()
 {
     EnsureConfig();
     return gUniformMenuHighlight;
+}
+
+bool UseMenuRadioSelectionSquare()
+{
+    EnsureConfig();
+    return gMenuSelectionSquare;
 }
 
 static RwTexture* ResolveTexture(const std::string& stationName)
@@ -157,7 +169,7 @@ static RwTexture* ResolveTexture(const std::string& stationName)
 // Draw within the supplied cell while preserving the PNG aspect ratio.
 // The texture is always owned by the loader, not the temporary sprite.
 bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
-                          float w, float h, unsigned char alpha)
+                          float w, float h, const CRGBA& modulation)
 {
     RwTexture* texture = ResolveTexture(stationName);
     if (!texture || !texture->raster || w <= 0 || h <= 0) return false;
@@ -169,7 +181,7 @@ bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
     CSprite2d sprite{};
     sprite.m_pTexture = texture;
     sprite.Draw(x+(w-drawW)*0.5f, y+(h-drawH)*0.5f, drawW, drawH,
-                CRGBA(255, 255, 255, alpha));
+                modulation);
     sprite.m_pTexture = nullptr;
     return true;
 }
@@ -181,5 +193,5 @@ bool DrawRadioStationIcon(const std::string& stationName, float resW, float resH
     if (!gEnabled) return false;
     const float size = resH * gIconScale;
     return DrawRadioStationLogo(stationName, (resW-size)*0.5f, resH*gIconY,
-                                size, size, alpha);
+                                size, size, CRGBA(255, 255, 255, alpha));
 }

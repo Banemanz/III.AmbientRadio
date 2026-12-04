@@ -181,14 +181,29 @@ require("gRadioRowAdvance = RadioPresentation::StockRowAdvance;" in switch and
         "PlayMenuSelection(&DMAudio, 1)" in switch,
         "Expanded logo row must move native rows, use drawn hitboxes and preserve input/native selection")
 native_logo = switch[switch.index("static void DrawMenuNativeLogo"):switch.index("static void DrawMenuCustomLogo")]
+png_logo = switch[switch.index("static bool TryDrawMenuLogo"):switch.index("static void DrawMenuNativeLogo")]
+name_tile = switch[switch.index("static void DrawMenuNameTile"):switch.index("static void DrawMenuSelectionOutline")]
+hud_logo = icons[icons.index("bool DrawRadioStationIcon("):]
 require("MenuRadioUniformHighlight=1" in main and "DefaultUniformMenuHighlight = true" in presentation and
-        'lk == "menuradiouniformhighlight"' in icons and "NativeLogoHighlight(UseUniformMenuRadioHighlight()" in native_logo and
+        "MenuRadioSelectionSquare=1" in main and "DefaultMenuSelectionSquare = true" in presentation and
+        'lk == "menuradiouniformhighlight"' in icons and 'lk == "menuradioselectionsquare"' in icons and
+        "NativeLogoHighlight(UseUniformMenuRadioHighlight()" in native_logo and
+        "UseMenuRadioSelectionSquare(), selected" in native_logo and
         "sprite->Draw(" in native_logo and "if (style.outline) DrawMenuSelectionOutline(rect);" in native_logo and
         "m_pTexture" not in native_logo and "SetTexture" not in native_logo and
         "DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color)" in switch and
         switch.index("if (!TryDrawMenuLogo(name,rect,gMenuSelection == Slot))") <
         switch.index("DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color)"),
-        "One default-enabled setting normalizes existing frontend sprites without replacing artwork; PNG wins")
+        "Default-enabled menu options preserve existing frontend sprites; PNG wins")
+require("MenuLogoHighlight(UseUniformMenuRadioHighlight()" in png_logo and
+        "UseMenuRadioSelectionSquare(), selected" in png_logo and
+        "CRGBA(style.r,style.g,style.b,style.a)" in png_logo and
+        "if (style.outline) DrawMenuSelectionOutline(rect);" in png_logo and
+        "style.outline ? CRGBA(255,255,255,255)" in name_tile and
+        "MenuLogoHighlight(uniform, UseMenuRadioSelectionSquare(), selected)" in name_tile and
+        "const CRGBA& modulation" in icons and "modulation);" in icons and
+        "CRGBA(255, 255, 255, alpha)" in hud_logo,
+        "Vanilla tint and independent selection square apply to PNGs/name tiles without affecting in-car HUD colors")
 default_ini = main[main.index("static bool GenerateDefaultINI("):main.index("static void LoadINI()")]
 generated = "".join(ast.literal_eval(x) for x in re.findall(r'out << ("(?:[^"\\]|\\.)*");', default_ini))
 require(generated == (root / "III.AmbientRadio.ini.example").read_text(encoding="utf-8"),
