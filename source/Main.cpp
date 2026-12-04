@@ -827,6 +827,8 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "RadioAutoTune=0\n";
     out << "# 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.\n";
     out << "RadioIconHud=0\n";
+    out << "# 1 gives native radio logos the same untinted artwork and white selection square as PNGs; 0 restores vanilla highlighting.\n";
+    out << "MenuRadioUniformHighlight=1\n";
     out << "# Icon size as a fraction of screen height (0.10 = 10%).\n";
     out << "RadioIconScale=0.10\n";
     out << "# Icon top position as a fraction of screen height (0.05 = 5%).\n";
@@ -868,7 +870,7 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "# HEAD RADIO | 0:00\n\n";
 
     out << "[STATIONICONS]\n";
-    out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png)\n";
+    out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png; .png suffix optional)\n";
     out << "# HEAD RADIO | head\n";
     out << "# FROG FM | frog\n";
     out << "# BALLS FM | balls\n";

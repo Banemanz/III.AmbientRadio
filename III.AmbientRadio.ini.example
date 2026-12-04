@@ -23,6 +23,8 @@ AmbientRadioReverb=0
 RadioAutoTune=0
 # 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.
 RadioIconHud=0
+# 1 gives native radio logos the same untinted artwork and white selection square as PNGs; 0 restores vanilla highlighting.
+MenuRadioUniformHighlight=1
 # Icon size as a fraction of screen height (0.10 = 10%).
 RadioIconScale=0.10
 # Icon top position as a fraction of screen height (0.05 = 5%).
@@ -64,7 +66,7 @@ CHATTERBOX FM | audio\CHAT.wav
 # HEAD RADIO | 0:00
 
 [STATIONICONS]
-# Optional icon mapping: Station Name | textureName (loads RadioHud\textureName.png)
+# Optional icon mapping: Station Name | textureName (loads RadioHud\textureName.png; .png suffix optional)
 # HEAD RADIO | head
 # FROG FM | frog
 # BALLS FM | balls

@@ -22,6 +22,30 @@ inline const char* StockName(int station) {
     };
     return station >= 0 && station < RadioPolicy::NativeMp3 ? names[station] : "";
 }
+// One setting controls both RGB normalization and the selection outline.
+// Keep the custom PNG look regardless of the setting; only stock fallback
+// sprites need the opt-out for original game highlighting.
+struct LogoHighlight {
+    unsigned char r, g, b, a;
+    bool outline;
+};
+inline LogoHighlight UniformLogoHighlight(bool selected) {
+    return {255,255,255,static_cast<unsigned char>(selected ? 255 : 180),selected};
+}
+inline LogoHighlight NativeLogoHighlight(bool uniform, bool selected, LogoHighlight original) {
+    return uniform ? UniformLogoHighlight(selected) : original;
+}
+inline constexpr bool DefaultUniformMenuHighlight = true;
+inline bool ReadUniformMenuHighlight(const std::string& value) {
+    return value == "0" ? false : DefaultUniformMenuHighlight;
+}
+// A mapping accepts both the documented basename and a literal .png filename.
+inline std::string TextureBasename(std::string texture) {
+    if (texture.size() > 4 && Lower(texture.substr(texture.size()-4)) == ".png")
+        texture.resize(texture.size()-4);
+    return texture;
+}
+
 inline bool UsesStockLogo(int station, const std::string& name) {
     return station >= 0 && station < RadioPolicy::NativeMp3 && Lower(name) == StockName(station);
 }
@@ -50,14 +74,24 @@ inline std::vector<std::string> IconCandidates(const std::string& name) {
     append(low);
     append(slug);
     append(compact);
-    if (slug.size() > 3 && slug.compare(slug.size()-3, 3, "_fm") == 0)
-        append(slug.substr(0, slug.size()-3));
+    const bool fmSuffix = slug.size() > 3 && slug.compare(slug.size()-3, 3, "_fm") == 0;
+    if (fmSuffix) append(slug.substr(0, slug.size()-3));
     static const char* const aliases[] = {
         "head", "class", "kjah", "rise", "lips", "game", "msx", "flash", "chat"
     };
     for (int i = 0; i < RadioPolicy::NativeMp3; ++i)
         if (low == StockName(i)) append(aliases[i]);
     if (low == "mp3 player") append("player");
+    // Added aliases are tried last: do not change an existing successful
+    // automatic mapping simply because another PNG is present too.
+    if (fmSuffix) append(compact.substr(0, compact.size()-2));
+    if (low == "game radio") {
+        append("game fm");
+        append("game_fm");
+        append("gamefm");
+    }
+    if (low == "double clef fm") append("double-clef");
+    if (low == "chatterbox fm") append("chatter");
     return result;
 }
 

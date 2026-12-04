@@ -180,6 +180,15 @@ require("gRadioRowAdvance = RadioPresentation::StockRowAdvance;" in switch and
         "down = savedDown;" in switch and "oldDown = savedOldDown;" in switch and
         "PlayMenuSelection(&DMAudio, 1)" in switch,
         "Expanded logo row must move native rows, use drawn hitboxes and preserve input/native selection")
+native_logo = switch[switch.index("static void DrawMenuNativeLogo"):switch.index("static void DrawMenuCustomLogo")]
+require("MenuRadioUniformHighlight=1" in main and "DefaultUniformMenuHighlight = true" in presentation and
+        'lk == "menuradiouniformhighlight"' in icons and "NativeLogoHighlight(UseUniformMenuRadioHighlight()" in native_logo and
+        "sprite->Draw(" in native_logo and "if (style.outline) DrawMenuSelectionOutline(rect);" in native_logo and
+        "m_pTexture" not in native_logo and "SetTexture" not in native_logo and
+        "DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color)" in switch and
+        switch.index("if (!TryDrawMenuLogo(name,rect,gMenuSelection == Slot))") <
+        switch.index("DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color)"),
+        "One default-enabled setting normalizes existing frontend sprites without replacing artwork; PNG wins")
 default_ini = main[main.index("static bool GenerateDefaultINI("):main.index("static void LoadINI()")]
 generated = "".join(ast.literal_eval(x) for x in re.findall(r'out << ("(?:[^"\\]|\\.)*");', default_ini))
 require(generated == (root / "III.AmbientRadio.ini.example").read_text(encoding="utf-8"),

@@ -21,6 +21,7 @@ extern std::string gScriptsFolder;
 static bool  gConfigRead = false; // read settings once
 static bool  gTried = false;     // PNG load attempted (once)
 static bool  gEnabled = false;   // [SETTINGS] RadioIconHud
+static bool  gUniformMenuHighlight = RadioPresentation::DefaultUniformMenuHighlight;
 static float gIconScale = 0.10f; // size as a fraction of screen height
 static float gIconY = 0.05f;     // top position as a fraction of screen height
 
@@ -30,7 +31,7 @@ static std::map<std::string, RwTexture*> gResolved; // cached hits and misses pe
 
 using RadioPresentation::Lower;
 
-// Reads [SETTINGS] RadioIconHud / RadioIconScale / RadioIconY and the
+// Reads [SETTINGS] menu highlighting, RadioIconHud / RadioIconScale / RadioIconY and the
 // [STATIONICONS] mapping in one pass. Returns the RadioIconHud flag (default false).
 static bool ReadIniConfig()
 {
@@ -72,6 +73,8 @@ static bool ReadIniConfig()
             std::string lk = Lower(k);
             if (lk == "radioiconhud" && !v.empty())
                 flag = (atoi(v.c_str()) != 0);
+            else if (lk == "menuradiouniformhighlight" && !v.empty())
+                gUniformMenuHighlight = RadioPresentation::ReadUniformMenuHighlight(v);
             else if (lk == "radioiconscale" && !v.empty())
                 gIconScale = (float)atof(v.c_str());
             else if (lk == "radioicony" && !v.empty())
@@ -83,7 +86,7 @@ static bool ReadIniConfig()
             std::string name = line.substr(0, bar), tex = line.substr(bar + 1);
             trim(name); trim(tex);
             if (!name.empty() && !tex.empty())
-                gIconOverride[Lower(name)] = tex;
+                gIconOverride[Lower(name)] = RadioPresentation::TextureBasename(tex);
         }
     }
     return flag;
@@ -98,6 +101,13 @@ static void EnsureConfig()
     if (gIconScale > 0.6f)  gIconScale = 0.6f;
     if (gIconY < 0.0f)  gIconY = 0.0f;
     if (gIconY > 0.85f) gIconY = 0.85f;
+    gLog << "RadioIcons: MenuRadioUniformHighlight=" << int(gUniformMenuHighlight) << std::endl;
+}
+
+bool UseUniformMenuRadioHighlight()
+{
+    EnsureConfig();
+    return gUniformMenuHighlight;
 }
 
 static RwTexture* ResolveTexture(const std::string& stationName)
@@ -118,18 +128,28 @@ static RwTexture* ResolveTexture(const std::string& stationName)
     if (cached != gResolved.end()) return cached->second;
 
     RwTexture* texture = nullptr;
+    std::string resolvedName;
     auto ov = gIconOverride.find(key);
     if (ov != gIconOverride.end()) {
         texture = gIconLoader.GetTex(ov->second);
+        if (texture) resolvedName = ov->second;
         if (!texture)
             gLog << "RadioIcons: missing mapped PNG '" << ov->second << ".png' for "
                  << stationName << std::endl;
     } else {
         for (const auto& candidate : RadioPresentation::IconCandidates(stationName)) {
             texture = gIconLoader.GetTex(candidate);
-            if (texture) break;
+            if (texture) {
+                resolvedName = candidate;
+                break;
+            }
         }
+        if (!texture)
+            gLog << "RadioIcons: no matching PNG for '" << stationName
+                 << "' (menu uses its bound stock sprite or a name tile)" << std::endl;
     }
+    if (texture)
+        gLog << "RadioIcons: '" << stationName << "' -> RadioHud\\" << resolvedName << ".png" << std::endl;
     gResolved.emplace(key, texture);
     return texture;
 }

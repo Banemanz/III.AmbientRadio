@@ -355,6 +355,7 @@ extern void StopRadioMenuPreview();
 extern void UpdateRadioMenuPreview();
 extern int RadioMenuStationCount();
 extern const std::string& RadioMenuStationName(int station);
+extern bool UseUniformMenuRadioHighlight();
 extern bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
                                  float w, float h, unsigned char alpha);
 
@@ -519,22 +520,36 @@ static void DrawMenuNameTile(const std::string& name, Rect rect, bool selected)
     CFont::Details = saved;
 }
 
+static void DrawMenuSelectionOutline(Rect rect)
+{
+    // Identical square for PNG artwork and the already-bound native sprite.
+    const float bx = rect.w/60.0f, by = rect.h/60.0f;
+    const CRGBA white(255,255,255,255);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+rect.w,rect.y+by),white);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y+rect.h-by,rect.x+rect.w,rect.y+rect.h),white);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+bx,rect.y+rect.h),white);
+    CSprite2d::DrawRect(CRect(rect.x+rect.w-bx,rect.y,rect.x+rect.w,rect.y+rect.h),white);
+}
+
 static bool TryDrawMenuLogo(const std::string& name, Rect rect, bool selected)
 {
     const float px = rect.w/15.0f, py = rect.h/15.0f;
+    const auto style = RadioPresentation::UniformLogoHighlight(selected);
     if (!DrawRadioStationLogo(name, rect.x+px, rect.y+py, rect.w-2*px,
-                              rect.h-2*py, selected ? 255 : 180))
+                              rect.h-2*py, style.a))
         return false;
-    // A white outline makes selection clear without tinting custom artwork.
-    if (selected) {
-        const float bx = rect.w/60.0f, by = rect.h/60.0f;
-        const CRGBA white(255,255,255,255);
-        CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+rect.w,rect.y+by),white);
-        CSprite2d::DrawRect(CRect(rect.x,rect.y+rect.h-by,rect.x+rect.w,rect.y+rect.h),white);
-        CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+bx,rect.y+rect.h),white);
-        CSprite2d::DrawRect(CRect(rect.x+rect.w-bx,rect.y,rect.x+rect.w,rect.y+rect.h),white);
-    }
+    if (style.outline) DrawMenuSelectionOutline(rect);
     return true;
+}
+
+// Never reload or replace the frontend texture: this sprite may already be
+// modified by a custom menu TXD. Only change its vertex modulation and overlay.
+static void DrawMenuNativeLogo(CSprite2d* sprite, Rect rect, bool selected, const CRGBA& original)
+{
+    const auto style = RadioPresentation::NativeLogoHighlight(UseUniformMenuRadioHighlight(),
+        selected, {original.r,original.g,original.b,original.a,false});
+    sprite->Draw(rect.x,rect.y,rect.w,rect.h,CRGBA(style.r,style.g,style.b,style.a));
+    if (style.outline) DrawMenuSelectionOutline(rect);
 }
 
 static void DrawMenuCustomLogo(const std::string& name, Rect rect, bool selected)
@@ -585,7 +600,7 @@ static void __fastcall Hook_MenuLogo(CSprite2d* self, void*, float x, float y, f
         if (RadioPresentation::UsesStockLogo(Slot, name)) {
             // An explicitly supplied PNG can replace even an unrenamed logo.
             if (!TryDrawMenuLogo(name,rect,gMenuSelection == Slot))
-                self->Draw(x,y,w,h,color);
+                DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color);
         } else {
             DrawMenuCustomLogo(name, rect, gMenuSelection == Slot);
         }

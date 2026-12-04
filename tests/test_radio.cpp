@@ -62,8 +62,40 @@ int main()
     assert((frog == std::vector<std::string>{"frog fm","frog_fm","frogfm","frog"}));
     const auto balls = IconCandidates("BALLS FM");
     assert((balls == std::vector<std::string>{"balls fm","balls_fm","ballsfm","balls"}));
-    assert(IconCandidates("DOUBLE CLEF FM").back() == "class");
-    assert(IconCandidates("CHATTERBOX FM").back() == "chat");
+    const auto doubleClef = IconCandidates("DOUBLE CLEF FM");
+    const auto game = IconCandidates("GAME RADIO");
+    const auto chatter = IconCandidates("CHATTERBOX FM");
+    const auto index = [](const std::vector<std::string>& names, const std::string& candidate) {
+        return std::find(names.begin(), names.end(), candidate) - names.begin();
+    };
+    assert(index(doubleClef, "class") < index(doubleClef, "doubleclef"));
+    assert(index(doubleClef, "doubleclef") < int(doubleClef.size()));
+    assert(index(game, "game") < index(game, "gamefm"));
+    assert(index(game, "gamefm") < int(game.size()));
+    assert(index(chatter, "chat") < index(chatter, "chatter"));
+    assert(index(chatter, "chatter") < int(chatter.size()));
+    assert(TextureBasename("doubleclef.PNG") == "doubleclef");
+    assert(TextureBasename("gamefm") == "gamefm");
+    assert(TextureBasename("chatter.png") == "chatter");
+    assert(DefaultUniformMenuHighlight);
+    assert(ReadUniformMenuHighlight("1") && ReadUniformMenuHighlight("") &&
+           ReadUniformMenuHighlight("invalid") && !ReadUniformMenuHighlight("0"));
+    // Native RGB recoloring is removed for both highlight states. The exact
+    // prior color and lack of outline are retained when the one switch is off.
+    for (int slot : {1, 5, 8}) {
+        assert(UsesStockLogo(slot, StockName(slot)));
+        for (bool selected : {false, true}) {
+            LogoHighlight old = selected ? LogoHighlight{255,255,255,255,false} :
+                                           LogoHighlight{255,0,0,180,false};
+            const auto normalized = NativeLogoHighlight(true, selected, old);
+            const auto png = UniformLogoHighlight(selected);
+            assert(normalized.r == 255 && normalized.g == 255 && normalized.b == 255);
+            assert(normalized.a == png.a && normalized.outline == selected);
+            const auto vanilla = NativeLogoHighlight(false, selected, old);
+            assert(vanilla.r == old.r && vanilla.g == old.g && vanilla.b == old.b &&
+                   vanilla.a == old.a && !vanilla.outline);
+        }
+    }
     assert(IconCandidates("RADIO OFF").back() == "radiooff");
     assert(IconCandidates("MP3 PLAYER").back() == "player");
     assert(SafeLabel("FROG~r~ FM\n") == "FROG r  FM ");
