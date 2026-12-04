@@ -24,7 +24,29 @@ HEAD RADIO | audio\HEAD.mp3
 DOUBLE CLEF FM | audio\CLASS.wav
 ```
 
-Keep the first nine entries in the stock GTA III station order shown in the generated INI for the stock icons and mission radio IDs. Append any additional stations below them (e.g. `BALLS FM | audio\balls.wav`). In **Audio Settings**, select the radio station row and use left/right or the normal select action to cycle through every configured broadcast and the optional native MP3 PLAYER. The value shows the configured station name; extra stations have no stock logo, but can be heard just like the originals. Clicking the stock logos still selects the corresponding slot. Preview uses BASS and responds to the Music Volume slider, stops when leaving Audio Settings, and does not retune the player's custom gameplay station. Extra menu selections are not written into GTA III's native settings byte. Paths are used exactly as written (no extension fallback). New INIs have comments explaining every setting. The included `III.AmbientRadio.ini.example` is a reference for existing installations; existing files are never overwritten.
+Keep the first nine entries in the stock GTA III station order shown in the generated INI for mission radio IDs; their display names and logos can be changed freely. Append any additional stations below them (e.g. `BALLS FM | audio\balls.wav`). In **Audio Settings**, select the radio station row and use left/right or the normal select action to cycle through every configured broadcast and the optional native MP3 PLAYER. The value shows the configured station name. An additional clickable logo row appears only when there are more than nine stations. It shows up to ten extra stations; larger lists use eight logos plus previous/next page tiles, and keyboard/controller cycling follows the selected station automatically. The optional native MP3 icon stays on the original row. Clicking a logo or a name tile selects and previews the corresponding station. Preview uses BASS and responds to the Music Volume slider, stops when leaving Audio Settings, and does not retune the player's custom gameplay station. Extra menu selections are not written into GTA III's native settings byte. Paths are used exactly as written (no extension fallback). New INIs have comments explaining every setting. The included `III.AmbientRadio.ini.example` is a reference for existing installations; existing files are never overwritten.
+
+### Renaming stations and providing logos
+
+The station name comes directly from `[STATIONS]` in both the Audio Settings label and the in-car banner. To rename Rise FM, change the fourth entry, not its position:
+
+```ini
+[STATIONS]
+# ... first three entries ...
+FROG FM | audio\RISE.wav
+# ... remaining six stock entries, then additional stations ...
+BALLS FM | audio\balls.wav
+```
+
+Create a `RadioHud` folder next to the ASI, and place your own transparent PNG artwork inside it. For the example, `RadioHud/frog.png` and `RadioHud/balls.png` work automatically; names such as `frog_fm.png`, `frogfm.png`, and `Frog FM.png` also work. To explicitly assign a differently named PNG, add:
+
+```ini
+[STATIONICONS]
+FROG FM | frog
+BALLS FM | balls
+```
+
+The value is the PNG filename without its extension; matching is case-insensitive. Explicit mappings take precedence. Original GTA III station names retain the game's own menu logos unless a corresponding PNG is supplied. Renamed and added stations with no matching PNG show a readable selectable name tile instead of an incorrect stock logo. PNGs retain their aspect ratio, and selected custom logos have a white outline. `RadioIconHud=0` controls the **in-car** banner only; Audio Settings still loads logos. Restart the game after editing the INI or adding artwork. If you have name-based `[VEHICLES]` or `[STARTOFFSET]` mappings, update those keys to the new name as well.
 
 ### Looping and WAV compatibility
 
@@ -55,7 +77,7 @@ The Actions build can verify compilation, not actual GTA III audio. Test with on
 4. While a custom station is ON in a civilian car, confirm no stock police dispatch or second station is audible; cycle all stations including MP3 and RADIO OFF. Try F9. Enter a real police car and verify legitimate dispatch, with and without a usable `audio/police.mp3`.
 5. Trigger a mission-passed tune and story bridge unlock while in a normal car. Check both `COMOPEN.WAV` and `SUBOPEN.WAV` and optional MP3 overrides.
 6. Test police/emergency and `[NORADIO]` vehicles, cutscenes, new game and save loading. Open Audio Settings on foot and in a car, select an explicitly configured MP3 station, adjust Music Volume, switch between WAV/ADF/MP3 slots rapidly, leave the sound page, and resume gameplay. No duplicate native radio or preview after leaving the menu.
-7. Add a tenth station, then several more, and cycle the Audio Settings radio row both ways (with and without the native MP3 folder). Check configured names, audible previews, stock icon clicks, Restore Defaults, wrapping, backing out and no gameplay-station change.
+7. Add a tenth station, then several more, and cycle the Audio Settings radio row both ways (with and without the native MP3 folder). Rename Rise FM to Frog FM and provide frog.png and balls.png; verify the configured labels, replacement logo, additional row, mouse clicks on both rows, keyboard/controller wrapping, pagination with more than ten extras, and Restore Defaults/Back. Repeat with RadioIconHud=0, missing PNGs, and no custom stations to verify text fallback and the unchanged one-row layout.
 8. Stand near several NPC-driven vehicles, approach, pass, turn around and enter one. Check the 20-unit range, distance rolloff, panning, and station handoff. Assign two nearby vehicles the same IMA ADPCM station and switch nearest source; the music must not restart.
 9. Test a known short mono/stereo IMA ADPCM WAV to hear multiple complete loops; try a long station across retunes, pause and re-entry. Confirm no early loop, and compare the logged duration with the source file.
 10. Review `III.AmbientRadio.log` for missing BASS files, failed decoder streams, native-hook signature mismatches or unexpected reloads.

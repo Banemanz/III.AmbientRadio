@@ -163,6 +163,23 @@ require("gAmbientVehicleRef = sCachedVehicleRef;" in ambient and
         "gAmbientLoadingStation == station" in ambient and
         "RadioClockMs()" in main,
         "Same-station vehicle changes retain the decoder and the menu clock advances independently")
+presentation = (root / "source/RadioPresentation.h").read_text()
+icons = (root / "source/RadioIconHud.cpp").read_text()
+require(all(address in switch for address in ("0x47DB4A","0x47DC7A","0x47DDAA","0x47DEDA",
+        "0x47E00A","0x47E13A","0x47E26A","0x47E39A","0x47E4CA","0x4852FC","0x47F0CB","0x47F0CD")) and
+        "matches(address, 0x51ECE0)" in switch and "matches(0x4852FC, 0x4856F0)" in switch and
+        "std::memcmp(advanceActual, advanceExpected" in switch,
+        "Logo drawing, row advance and mouse dispatch must check original GTA III bytes")
+require("UsesStockLogo(Slot, name)" in switch and "RadioPresentation::SafeLabel" in switch and
+        "RadioPresentation::IconCandidates(stationName)" in icons and "kIconName" not in icons and
+        "DrawRadioStationLogo" in icons and "gIconOverride.find(key)" in icons and
+        "if (!gEnabled) return false;" in icons,
+        "Configured names and PNGs control branding independently of the optional gameplay icon HUD")
+require("gRadioRowAdvance = RadioPresentation::StockRowAdvance;" in switch and
+        "ExtraRowAdvance = 66.0f" in presentation and "gExtraHits[i].rect.Contains" in switch and
+        "down = savedDown;" in switch and "oldDown = savedOldDown;" in switch and
+        "PlayMenuSelection(&DMAudio, 1)" in switch,
+        "Expanded logo row must move native rows, use drawn hitboxes and preserve input/native selection")
 default_ini = main[main.index("static bool GenerateDefaultINI("):main.index("static void LoadINI()")]
 generated = "".join(ast.literal_eval(x) for x in re.findall(r'out << ("(?:[^"\\]|\\.)*");', default_ini))
 require(generated == (root / "III.AmbientRadio.ini.example").read_text(encoding="utf-8"),

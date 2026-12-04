@@ -825,7 +825,7 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "AmbientRadioReverb=0\n";
     out << "# 1 carries the last station to a new car; an existing NPC station always takes priority.\n";
     out << "RadioAutoTune=0\n";
-    out << "# 1 shows a station icon if one is configured; 0 keeps the text banner.\n";
+    out << "# 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.\n";
     out << "RadioIconHud=0\n";
     out << "# Icon size as a fraction of screen height (0.10 = 10%).\n";
     out << "RadioIconScale=0.10\n";
@@ -844,7 +844,7 @@ static bool GenerateDefaultINI(const std::string& iniPath)
 
     out << "[STATIONS]\n";
     out << "# Station Name | exact relative path (.wav, .mp3 or .adf). No automatic extension substitution.\n";
-    out << "# Keep the first nine entries in GTA III station order for stock icons and mission IDs.\n";
+    out << "# Keep the first nine entries in GTA III station order for mission IDs; names and logos can change.\n";
     out << "# Append custom stations here; all are selectable in Audio Settings and gameplay.\n";
     out << "HEAD RADIO | audio\\HEAD.wav\n";
     out << "DOUBLE CLEF FM | audio\\CLASS.wav\n";
@@ -870,6 +870,9 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "[STATIONICONS]\n";
     out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png)\n";
     out << "# HEAD RADIO | head\n";
+    out << "# FROG FM | frog\n";
+    out << "# BALLS FM | balls\n";
+    out << "# Without a mapping, PNGs are matched by station name (e.g. frog_fm.png or frog.png).\n";
     std::string contents = out.str();
     DWORD written = 0;
     BOOL ok = WriteFile(iniHandle, contents.data(), (DWORD)contents.size(), &written, nullptr);

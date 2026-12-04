@@ -1,68 +1,34 @@
-// Optional radio-icon HUD (experimental, [SETTINGS] RadioIconHud = 1).
-//
-// Draws a station ICON top-center when changing stations, instead of the text
-// name. Icons are loose PNG files in a "RadioHud" folder next to the asi
-// (i.e. <scripts>\RadioHud\). Each PNG's file name (without .png) is the texture
-// name referenced by the mapping below — e.g. flash.png, wild.png, paradise.png.
-//
-// Resolution order per station: explicit [STATIONICONS] mapping -> built-in
-// default for the 9 VC stations / MP3 player -> none (falls back to the text
-// banner in Main.cpp). Any station can get an icon: drop <name>.png in RadioHud
-// and (for custom stations) add a [STATIONICONS] line.
-//
-//   [STATIONICONS]
-//   Station Name | texturename     (-> texturename.png)
-//
-//   [SETTINGS]
-//   RadioIconScale = 0.10           (icon size, fraction of screen height)
-//   RadioIconY     = 0.05           (icon top position, fraction of height)
-//
-// Disabled by default so stock behaviour (text name) is unchanged.
-
+// Shared loose PNG logos for Audio Settings and the optional in-car HUD.
+// Explicit [STATIONICONS] mappings win; otherwise resolve by configured name.
+// The menu always has access to logos, independently of RadioIconHud.
 #include "plugin.h"
+#include "RadioPresentation.h"
 #include "SpriteLoader.h"   // plugin-sdk: loads loose PNGs (stb_image) into RW textures
 #include "CSprite2d.h"
 #include "CRect.h"
 #include "CRGBA.h"
 #include <string>
-#include <vector>
 #include <map>
-#include <set>
 #include <fstream>
-#include <algorithm>
-#include <cctype>
 #include <cstdlib>
+#include <windows.h>
 
 using namespace plugin;
 
-// Mirror of the station record defined in Main.cpp.
-struct RadioStation { std::string name; std::string file; };
-extern std::vector<RadioStation> stations;
 extern std::ofstream gLog;
-extern std::string gScriptsFolder; // ends with a path separator; the asi lives here
+extern std::string gScriptsFolder;
 
-// Default texture (PNG) names for the nine original VC stations, in [STATIONS]
-// canonical order (index 0..8). Slot for the MP3 player is "player".
-static const char* kIconName[9] = {
-    "wild", "flash", "kchat", "fever", "vrock", "vcpr", "espan", "emoti", "wave"
-};
-
-static bool  gTried = false;     // load attempted (once)
+static bool  gConfigRead = false; // read settings once
+static bool  gTried = false;     // PNG load attempted (once)
 static bool  gEnabled = false;   // [SETTINGS] RadioIconHud
-static bool  gReady = false;     // RadioHud folder processed
 static float gIconScale = 0.10f; // size as a fraction of screen height
 static float gIconY = 0.05f;     // top position as a fraction of screen height
 
 static SpriteLoader gIconLoader;                       // loose PNGs -> textures by name
 static std::map<std::string, std::string> gIconOverride; // lower station name -> texture
-static std::set<std::string> gLoggedMiss;              // textures logged as missing (once)
+static std::map<std::string, RwTexture*> gResolved; // cached hits and misses per configured name
 
-static std::string Lower(const std::string& s)
-{
-    std::string o = s;
-    std::transform(o.begin(), o.end(), o.begin(), [](unsigned char c) { return (char)::tolower(c); });
-    return o;
-}
+using RadioPresentation::Lower;
 
 // Reads [SETTINGS] RadioIconHud / RadioIconScale / RadioIconY and the
 // [STATIONICONS] mapping in one pass. Returns the RadioIconHud flag (default false).
@@ -123,97 +89,77 @@ static bool ReadIniConfig()
     return flag;
 }
 
-// Loaded lazily on the first HUD draw (RenderWare is up by then). Reads config and
-// loads every PNG in <scripts>\RadioHud as a texture named after its file.
-static void EnsureLoaded()
+static void EnsureConfig()
 {
-    if (gTried) return;
-    gTried = true;
-
+    if (gConfigRead) return;
+    gConfigRead = true;
     gEnabled = ReadIniConfig();
     if (gIconScale < 0.02f) gIconScale = 0.02f;
     if (gIconScale > 0.6f)  gIconScale = 0.6f;
     if (gIconY < 0.0f)  gIconY = 0.0f;
     if (gIconY > 0.85f) gIconY = 0.85f;
-
-    if (!gEnabled) {
-        gLog << "RadioIcons: disabled (RadioIconHud=0)" << std::endl;
-        gLog.flush();
-        return;
-    }
-
-    std::string folder = gScriptsFolder + "RadioHud";
-    gIconLoader.LoadAllSpritesFromFolder(folder);
-    gReady = true; // folder processed; any missing PNG just falls back to text
-    gLog << "RadioIcons: loading PNGs from " << folder << "  ("
-         << gIconOverride.size() << " custom mapping(s))" << std::endl;
-    gLog.flush();
 }
 
-// Resolve a station (by display name) to a texture/PNG name, or "" if none.
-static std::string ResolveTexture(const std::string& name)
+static RwTexture* ResolveTexture(const std::string& stationName)
 {
-    std::string low = Lower(name);
-
-    // 1. Explicit [STATIONICONS] mapping wins (custom stations + overrides).
-    auto ov = gIconOverride.find(low);
-    if (ov != gIconOverride.end())
-        return ov->second;
-
-    // 2. The "Radio Off" banner uses radiooff.png automatically — no [STATIONICONS]
-    //    mapping needed; just drop radiooff.png in RadioHud (falls back to the
-    //    "Radio Off" text if the PNG is absent).
-    if (low == "radio off")
-        return "radiooff";
-
-    // 3. Built-in defaults: the nine VC stations (by [STATIONS] index) + MP3 player.
-    int idx = -1;
-    for (int i = 0; i < (int)stations.size(); i++) {
-        if (stations[i].name == name) { idx = i; break; }
+    EnsureConfig();
+    if (!gTried) {
+        gTried = true;
+        // RenderWare is initialized by the time either frontend or HUD draws.
+        const std::string folder = gScriptsFolder + "RadioHud";
+        const DWORD attributes = GetFileAttributesA(folder.c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY))
+            gIconLoader.LoadAllSpritesFromFolder(folder);
+        gLog << "RadioIcons: loading PNGs from " << folder << " ("
+             << gIconOverride.size() << " explicit mapping(s))" << std::endl;
     }
-    if (low.find("mp3") != std::string::npos)
-        return "player";
-    if (idx >= 0 && idx < 9)
-        return kIconName[idx];
+    const std::string key = Lower(stationName);
+    auto cached = gResolved.find(key);
+    if (cached != gResolved.end()) return cached->second;
 
-    // 3. No icon -> caller falls back to the text banner.
-    return "";
+    RwTexture* texture = nullptr;
+    auto ov = gIconOverride.find(key);
+    if (ov != gIconOverride.end()) {
+        texture = gIconLoader.GetTex(ov->second);
+        if (!texture)
+            gLog << "RadioIcons: missing mapped PNG '" << ov->second << ".png' for "
+                 << stationName << std::endl;
+    } else {
+        for (const auto& candidate : RadioPresentation::IconCandidates(stationName)) {
+            texture = gIconLoader.GetTex(candidate);
+            if (texture) break;
+        }
+    }
+    gResolved.emplace(key, texture);
+    return texture;
 }
 
-// Draws the station's icon centered near the top of the screen. Returns true if an
-// icon was drawn (caller then skips the text banner); false to fall back.
+// Draw within the supplied cell while preserving the PNG aspect ratio.
+// The texture is always owned by the loader, not the temporary sprite.
+bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
+                          float w, float h, unsigned char alpha)
+{
+    RwTexture* texture = ResolveTexture(stationName);
+    if (!texture || !texture->raster || w <= 0 || h <= 0) return false;
+    const float tw = float(RwRasterGetWidth(texture->raster));
+    const float th = float(RwRasterGetHeight(texture->raster));
+    if (tw <= 0 || th <= 0) return false;
+    const float scale = w/tw < h/th ? w/tw : h/th;
+    const float drawW = tw*scale, drawH = th*scale;
+    CSprite2d sprite{};
+    sprite.m_pTexture = texture;
+    sprite.Draw(x+(w-drawW)*0.5f, y+(h-drawH)*0.5f, drawW, drawH,
+                CRGBA(255, 255, 255, alpha));
+    sprite.m_pTexture = nullptr;
+    return true;
+}
+
+// The setting controls the in-car banner only, not the Audio Settings logos.
 bool DrawRadioStationIcon(const std::string& stationName, float resW, float resH, unsigned char alpha)
 {
-    EnsureLoaded();
-    if (!gEnabled || !gReady)
-        return false;
-
-    std::string tex = ResolveTexture(stationName);
-    if (tex.empty())
-        return false;
-
-    // GetTex returns the loader-OWNED RwTexture* (case-insensitive). We must never
-    // let a CSprite2d destructor free it: ~CSprite2d -> Delete -> RwTextureDestroy,
-    // so a local "CSprite2d spr = GetSprite(...)" frees the shared texture on scope
-    // exit, and the next frame draws a freed texture (white box) and crashes. So we
-    // keep one persistent sprite, borrow the texture only for the draw, then release.
-    RwTexture* texture = gIconLoader.GetTex(tex);
-    if (!texture) {
-        if (gLoggedMiss.insert(tex).second) {
-            gLog << "RadioIcons: no PNG '" << tex << ".png' in RadioHud (this station shows text)" << std::endl;
-            gLog.flush();
-        }
-        return false;
-    }
-
-    float size = resH * gIconScale;   // size as a fraction of screen height
-    float x = (resW - size) * 0.5f;   // centered horizontally
-    float y = resH * gIconY;          // top of the icon, near the station-name band
-
-    static CSprite2d sDraw;           // constructed once on first use; never freed per frame
-    sDraw.m_pTexture = texture;       // borrow
-    sDraw.SetRenderState();
-    sDraw.Draw(CRect(x, y, x + size, y + size), CRGBA(255, 255, 255, alpha));
-    sDraw.m_pTexture = nullptr;       // release borrow so ~CSprite2d never frees the loader's texture
-    return true;
+    EnsureConfig();
+    if (!gEnabled) return false;
+    const float size = resH * gIconScale;
+    return DrawRadioStationLogo(stationName, (resW-size)*0.5f, resH*gIconY,
+                                size, size, alpha);
 }

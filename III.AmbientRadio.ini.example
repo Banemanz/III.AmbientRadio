@@ -21,7 +21,7 @@ AmbientRadioCompressor=1
 AmbientRadioReverb=0
 # 1 carries the last station to a new car; an existing NPC station always takes priority.
 RadioAutoTune=0
-# 1 shows a station icon if one is configured; 0 keeps the text banner.
+# 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.
 RadioIconHud=0
 # Icon size as a fraction of screen height (0.10 = 10%).
 RadioIconScale=0.10
@@ -40,7 +40,7 @@ RadioSwitchNextPad=0
 
 [STATIONS]
 # Station Name | exact relative path (.wav, .mp3 or .adf). No automatic extension substitution.
-# Keep the first nine entries in GTA III station order for stock icons and mission IDs.
+# Keep the first nine entries in GTA III station order for mission IDs; names and logos can change.
 # Append custom stations here; all are selectable in Audio Settings and gameplay.
 HEAD RADIO | audio\HEAD.wav
 DOUBLE CLEF FM | audio\CLASS.wav
@@ -66,3 +66,6 @@ CHATTERBOX FM | audio\CHAT.wav
 [STATIONICONS]
 # Optional icon mapping: Station Name | textureName (loads RadioHud\textureName.png)
 # HEAD RADIO | head
+# FROG FM | frog
+# BALLS FM | balls
+# Without a mapping, PNGs are matched by station name (e.g. frog_fm.png or frog.png).

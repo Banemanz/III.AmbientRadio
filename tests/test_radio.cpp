@@ -1,6 +1,7 @@
 #define RADIO_TEST_HOST
 #include "../source/RadioVehicles.cpp"
 #include "../source/RadioFileLoader.h"
+#include "../source/RadioPresentation.h"
 #include <cassert>
 #include <cstdio>
 #include <iostream>
@@ -48,6 +49,47 @@ int main()
                 int result = (proxy+dir+stock)%stock;
                 assert(MenuDirection(proxy, result, playlist) == dir);
                 assert(MenuStep(selected, dir, count, playlist) == (selected+dir+total)%total);
+            }
+        }
+    }
+    // Presentation is keyed by the actual configured name, NOT the stock slot.
+    using namespace RadioPresentation;
+    assert(UsesStockLogo(3, "RISE FM"));
+    assert(UsesStockLogo(3, "rise fm"));
+    assert(!UsesStockLogo(3, "Frog FM"));
+    assert(!UsesStockLogo(9, "Balls FM"));
+    const auto frog = IconCandidates("Frog FM");
+    assert((frog == std::vector<std::string>{"frog fm","frog_fm","frogfm","frog"}));
+    const auto balls = IconCandidates("BALLS FM");
+    assert((balls == std::vector<std::string>{"balls fm","balls_fm","ballsfm","balls"}));
+    assert(IconCandidates("DOUBLE CLEF FM").back() == "class");
+    assert(IconCandidates("CHATTERBOX FM").back() == "chat");
+    assert(IconCandidates("RADIO OFF").back() == "radiooff");
+    assert(IconCandidates("MP3 PLAYER").back() == "player");
+    assert(SafeLabel("FROG~r~ FM\n") == "FROG r  FM ");
+    // Single extra row: no empty page, all configured stations represented,
+    // native MP3 remains independent, and large lists paginate without overlap.
+    assert(PageCount(9) == 0);
+    assert(PageCount(10) == 1 && ExtraStation(0,0,10) == 9);
+    assert(ExtraStation(0,1,10) == Unassigned);
+    assert(PageCount(19) == 1 && ExtraStation(0,9,19) == 18);
+    assert(PageCount(20) == 2 && ExtraStation(1,2,20) == 19);
+    assert(ExtraStation(1,3,20) == Unassigned);
+    assert(OtherPageStation(0,1,20) == 17 && OtherPageStation(1,1,20) == 9);
+    assert(OtherPageStation(0,-1,20) == 17);
+    for (int count = 10; count <= 160; ++count) {
+        for (int station = 9; station < count; ++station)
+            assert(ExtraStation(ExtraPage(station,count),(station-9)%PageCapacity(count),count) == station);
+        for (float scale : {0.5f, 1.0f, 2.0f}) {
+            Rect first{30*scale,200*scale,60*scale,60*scale};
+            for (int col = 0; col < RowCapacity; ++col) {
+                Rect tile = ExtraTile(first,col);
+                assert(tile.y >= first.y+first.h);
+                assert(tile.x+tile.w <= 640*scale);
+                assert(tile.y+tile.h < first.y+(StockRowAdvance+ExtraRowAdvance)*scale);
+                assert(tile.Contains(tile.x+tile.w/2,tile.y+tile.h/2));
+                assert(!tile.Contains(tile.x+tile.w,tile.y+tile.h/2));
+                assert(!tile.Contains(tile.x+tile.w/2,first.y+first.h/2));
             }
         }
     }
