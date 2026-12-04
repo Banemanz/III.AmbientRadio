@@ -16,6 +16,7 @@
 #include "CCutsceneMgr.h"
 #include "CCamera.h"
 #include "bass\bass.h"
+#include "RadioStream.h"
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -27,6 +28,7 @@
 #include <thread>
 #include <atomic>
 #include <mutex>
+#include <memory>
 #include <map>
 #include <windows.h>
 
@@ -152,6 +154,9 @@ static double gForcedSeekMs = 0.0;
 // Global radio clock
 double gRadioTime = 0.0;
 static DWORD gLastTick = 0;
+// The frontend may run without gameProcessEvent. Sample the current clock
+// at the point of use, including time since the last gameplay update.
+static double RadioClockMs() { return gRadioTime + double(DWORD(GetTickCount()-gLastTick)); }
 
 // Initial random offset baked into gRadioTime at launch. The nine original VC
 // stations subtract this so they play on a clock that starts at 0 (= the top of
@@ -205,9 +210,10 @@ double StationTimelineMs(int index, bool applyStartOffset)
 {
     // Indices 0..8 are the nine original GTA III stations (the INI lists them
     // in III's canonical order). Index 9 and up are added/custom stations.
+    const double now = RadioClockMs();
     double base = (index >= 0 && index < 9 && gOriginalsFromTop)
-        ? (gRadioTime - gRadioStartOffset) // originals on a NEW GAME: clock starts at 0 (top of broadcast)
-        : gRadioTime;                       // added stations, and ALL stations after a save load: randomized "already playing" offset
+        ? (now - gRadioStartOffset) // originals on a NEW GAME: clock starts at 0 (top of broadcast)
+        : now;                              // added stations, and ALL stations after a save load: randomized "already playing" offset
 
     if (gStartOffsetsActive) {
         auto off = gStationStartOffsetMs.find(index);
@@ -247,6 +253,7 @@ static bool gPoliceRadioPlaying = false;
 static bool gPoliceOverrideActive = false;
 int gPendingStation = -1;
 static DWORD gLastSwitchTick = 0;
+static DWORD gBroadcastRetryTick = 0;
 static const DWORD SWITCH_DEBOUNCE_MS = 500;
 static std::string gStationNameToShow = "";
 static DWORD gStationNameTimer = 0;
@@ -480,6 +487,7 @@ static void StopAndResetRadio()
     gCurrentStation = -1;
     gPendingStation = -1;
     gLastSwitchTick = 0;
+    gBroadcastRetryTick = 0;
     gAnnouncementPlaying = false;
     gQueuedAnnouncement = -1;
     gPendingAnnouncement.exchange(-1);
@@ -696,7 +704,13 @@ static void StartLoadingStation(int index)
         gLoadingStation = index;
         gWaitingToPlay = true;
     }
-    std::thread(LoadStationThread, index, generation, gRadioTime).detach();
+    try {
+        std::thread(LoadStationThread, index, generation, RadioClockMs()).detach();
+    } catch (...) {
+        CancelPendingStationLoad();
+        gBroadcastRetryTick = GetTickCount();
+        gLog << "Radio: could not create station worker" << std::endl;
+    }
 }
 
 static void PlayLoadedStation(int index)
@@ -704,6 +718,7 @@ static void PlayLoadedStation(int index)
     StopRadio();
     StopSwitchSound();
     gWaitingToPlay = false;
+    gBroadcastRetryTick = GetTickCount();
 
     if (index == gMp3StationIndex) {
         std::string filePath;
@@ -744,7 +759,7 @@ static void PlayLoadedStation(int index)
         else {
             std::string fullPath = gGameFolder + stations[index].file;
             if (IsADF(fullPath)) { gLog << "ADF unavailable: " << fullPath << std::endl; return; }
-            gStream = BASS_StreamCreateFile(FALSE, fullPath.c_str(), 0, 0, BASS_SAMPLE_LOOP);
+            gStream = OpenBroadcastFile(fullPath);
             if (!gStream) {
                 gLog << "BASS error: " << BASS_ErrorGetCode() << std::endl;
                 gLog.flush();
@@ -752,28 +767,25 @@ static void PlayLoadedStation(int index)
             }
         }
 
-        QWORD totalBytes = BASS_ChannelGetLength(gStream, BASS_POS_BYTE);
-        double totalMs = BASS_ChannelBytes2Seconds(gStream, totalBytes) * 1000.0;
-        if (totalMs > 0.0) {
-            // Honor an SCM-requested timecode only for the station it was set for
-            // (an original VC station); everything else rides the synced clock.
-            double seekMs;
-            if (index == gForcedSeekStation && gForcedSeekMs >= 0.0)
-                seekMs = fmod(gForcedSeekMs, totalMs);
-            else
-                seekMs = fmod(StationTimelineMs(index, true), totalMs);
-            gForcedSeekStation = -1; // one-shot, consumed
-            QWORD seekBytes = BASS_ChannelSeconds2Bytes(gStream, seekMs / 1000.0);
-            BASS_ChannelSetPosition(gStream, seekBytes, BASS_POS_BYTE);
-            gLog << "[" << stations[index].name << "] seek: " << (DWORD)seekMs << " / " << (DWORD)totalMs << " ms" << std::endl;
-            gLog.flush();
+        // Preserve a forced SCM cue; otherwise all listeners share the live
+        // broadcast timeline. Seek in decoded bytes using the actual duration.
+        const double seek = index == gForcedSeekStation && gForcedSeekMs >= 0.0
+            ? gForcedSeekMs : StationTimelineMs(index, true);
+        gForcedSeekStation = -1;
+        if (!SeekBroadcast(gStream, seek, stations[index].name)) {
+            StopRadio(); // never silently restart a failed seek at sample zero
+            return;
         }
     }
 
     unsigned char vol = GetMusicVolume();
     gLastVolume = vol;
     BASS_ChannelSetAttribute(gStream, BASS_ATTRIB_VOL, RadioVolume(vol) * gDuckFactor);
-    BASS_ChannelPlay(gStream, FALSE);
+    if (!BASS_ChannelPlay(gStream, FALSE)) {
+        gLog << "Radio: playback error " << BASS_ErrorGetCode() << std::endl;
+        StopRadio();
+        return;
+    }
     gCurrentStation = index;
     if (index >= 0 && index < (int)stations.size()) {
         gStationNameToShow = stations[index].name;
@@ -795,18 +807,35 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "# Station paths are relative to the GTA III game folder. Replace them with your ported radio files as needed.\n\n";
 
     out << "[SETTINGS]\n";
+    out << "# NPC vehicle radio audio: 1 enables nearby broadcasts, 0 disables exterior radio.\n";
     out << "AmbientRadio=1\n";
+    out << "# Maximum audible distance in game units (5-200); default 20.\n";
     out << "AmbientRadioDistance=20.0\n";
+    out << "# Full-volume radius in game units; beyond it, volume falls to zero at the maximum distance.\n";
     out << "AmbientRadioFullVolumeDistance=8.0\n";
+    out << "# Exterior volume multiplier (0-2); 1 = normal, 0 = silent. Also follows Music Volume.\n";
     out << "AmbientRadioVolume=1.0\n";
+    out << "# Exterior radio volume multiplier while seated in a vehicle (0-1).\n";
     out << "AmbientRadioInCarVolume=0.55\n";
+    out << "# Small-speaker EQ (1 enabled, 0 disabled).\n";
     out << "AmbientRadioParamEq=1\n";
+    out << "# Gentle exterior dynamic-range compression (1 enabled, 0 disabled).\n";
     out << "AmbientRadioCompressor=1\n";
+    out << "# Optional exterior reverb (1 enabled, 0 disabled).\n";
     out << "AmbientRadioReverb=0\n";
+    out << "# 1 carries the last station to a new car; an existing NPC station always takes priority.\n";
     out << "RadioAutoTune=0\n";
+    out << "# 1 shows in-car station PNGs; 0 keeps the text banner. Audio Settings logos are independent.\n";
     out << "RadioIconHud=0\n";
+    out << "# 1 keeps all menu logos in full color; 0 uses vanilla red tint until selected, with no selection square.\n";
+    out << "MenuRadioUniformHighlight=1\n";
+    out << "# 1 draws a white square around the selected station in full-color mode; 0 hides it. Ignored in vanilla mode.\n";
+    out << "MenuRadioSelectionSquare=1\n";
+    out << "# Icon size as a fraction of screen height (0.10 = 10%).\n";
     out << "RadioIconScale=0.10\n";
+    out << "# Icon top position as a fraction of screen height (0.05 = 5%).\n";
     out << "RadioIconY=0.05\n";
+    out << "# 1 enables mission-script radio/announcements/ducking. Set 0 for incompatible custom scripts.\n";
     out << "ScriptIntegration=1\n";
     out << "# Optional keyboard/pad station click; wheel is always silent.\n";
     out << "RadioSwitchSfx=0\n\n";
@@ -818,6 +847,9 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "RadioSwitchNextPad=0\n\n";
 
     out << "[STATIONS]\n";
+    out << "# Station Name | exact relative path (.wav, .mp3 or .adf). No automatic extension substitution.\n";
+    out << "# Keep the first nine entries in GTA III station order for mission IDs; names and logos can change.\n";
+    out << "# Append custom stations here; all are selectable in Audio Settings and gameplay.\n";
     out << "HEAD RADIO | audio\\HEAD.wav\n";
     out << "DOUBLE CLEF FM | audio\\CLASS.wav\n";
     out << "K-JAH | audio\\KJAH.wav\n";
@@ -829,19 +861,20 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "CHATTERBOX FM | audio\\CHAT.wav\n\n";
 
     out << "[VEHICLES]\n";
-    out << "# Optional per-model station mapping: modelId | Station Name\n";
+    out << "# Optional per-model station mapping: modelId | Station Name; repeat a model for multiple choices.\n";
     out << "# 90 | HEAD RADIO\n\n";
 
     out << "[NORADIO]\n";
     out << "# Optional vehicle model IDs that should never play radio. One ID per line.\n\n";
 
     out << "[STARTOFFSET]\n";
-    out << "# Optional station start offsets: Station Name | M:SS.mmm\n";
+    out << "# Optional first-play time on a new game: Station Name | M:SS.mmm (or seconds).\n";
     out << "# HEAD RADIO | 0:00\n\n";
 
     out << "[STATIONICONS]\n";
-    out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png)\n";
+    out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png; .png suffix optional)\n";
     out << "# HEAD RADIO | head\n";
+    out << "# Without a mapping, PNGs are matched by station name (e.g. head_radio.png or head.png).\n";
     std::string contents = out.str();
     DWORD written = 0;
     BOOL ok = WriteFile(iniHandle, contents.data(), (DWORD)contents.size(), &written, nullptr);
@@ -1122,6 +1155,151 @@ static bool EnsureBassReady()
     return true;
 }
 
+// Menu radio preview is separate from player/ambient state. The expanded
+// menu selector passes configured indices, not native track IDs. Route all
+// configured broadcasts to BASS; keep the native folder MP3 PLAYER unchanged. A separate, cancellable worker avoids synchronous ADF decoding.
+struct MenuPreviewAudio {
+    std::vector<BYTE> adfBuffer;
+    HSTREAM stream = 0;
+
+    ~MenuPreviewAudio() {
+        if (stream) BASS_StreamFree(stream); // before the borrowed ADF buffer dies
+    }
+};
+
+static std::mutex gMenuPreviewMutex;
+static std::atomic<unsigned int> gMenuPreviewGeneration{0};
+static std::unique_ptr<MenuPreviewAudio> gMenuPreviewReady;
+static std::unique_ptr<MenuPreviewAudio> gMenuPreviewActive;
+static int gMenuPreviewStation = -1;
+static int gMenuPreviewVolume = -1;
+
+static bool IsSoundSettingsPreview()
+{
+    return RadioPolicy::MenuPreviewAllowed(FrontEndMenuManager.m_bMenuActive,
+        FrontEndMenuManager.m_nCurrentMenuPage == MENUPAGE_SOUND_SETTINGS,
+        FrontEndMenuManager.m_bWantToLoad || FrontEndMenuManager.m_bWantToRestart);
+}
+
+void StopRadioMenuPreview()
+{
+    if (gMenuPreviewStation < 0) return;
+    {
+        std::lock_guard<std::mutex> lock(gMenuPreviewMutex);
+        gMenuPreviewGeneration.fetch_add(1, std::memory_order_acq_rel);
+        gMenuPreviewReady.reset();
+    }
+    gMenuPreviewActive.reset();
+    gMenuPreviewStation = -1;
+    gMenuPreviewVolume = -1;
+}
+
+static void LoadRadioMenuPreview(std::string path, unsigned int generation)
+{
+    const auto cancelled = [generation]() {
+        return gMenuPreviewGeneration.load(std::memory_order_acquire) != generation;
+    };
+    if (cancelled()) return;
+    auto audio = std::make_unique<MenuPreviewAudio>();
+    if (IsADF(path)) {
+        if (!LoadDecryptedAdf(path, audio->adfBuffer, cancelled)) {
+            if (!cancelled()) QueueRadioWorkerLog("Menu preview: could not read/decrypt " + path);
+            return;
+        }
+        audio->stream = BASS_StreamCreateFile(TRUE, audio->adfBuffer.data(), 0,
+            (QWORD)audio->adfBuffer.size(), BASS_SAMPLE_LOOP);
+    } else {
+        // Use the EXACT file named in [STATIONS], regardless of its codec.
+        // The shared opener handles IMA WAV and BASS formats. No path substitution.
+        audio->stream = OpenBroadcastFile(path);
+    }
+    if (cancelled()) return;
+    if (!audio->stream) {
+        QueueRadioWorkerLog("Menu preview: BASS error " + std::to_string(BASS_ErrorGetCode()) + " (" + path + ")");
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(gMenuPreviewMutex);
+        if (!cancelled()) gMenuPreviewReady = std::move(audio);
+    }
+    // A stale result destroys its stream/buffer locally and never starts playing.
+}
+
+int RadioMenuStationCount() { return gMp3StationIndex >= 0 ? gMp3StationIndex : int(stations.size()); }
+const std::string& RadioMenuStationName(int station) { return stations[station].name; }
+
+bool RequestRadioMenuPreview(int station)
+{
+    if (!IsSoundSettingsPreview()) return false;
+    if (station == gMenuPreviewStation && station >= 0) return true;
+    StopRadioMenuPreview();
+    if (station < 0 || station >= RadioMenuStationCount() || stations[station].file.empty()) return false;
+    if (!EnsureBassReady()) return true; // configured path only: do not fall back to an unrelated stock track
+
+    unsigned int generation;
+    {
+        std::lock_guard<std::mutex> lock(gMenuPreviewMutex);
+        generation = gMenuPreviewGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
+        gMenuPreviewStation = station;
+    }
+    try {
+        std::thread(LoadRadioMenuPreview, gGameFolder + stations[station].file,
+            generation).detach();
+    } catch (...) {
+        StopRadioMenuPreview();
+        gLog << "Menu preview: could not start loading worker" << std::endl;
+    }
+    return true; // this slot is explicitly configured; don't play native audio over it
+}
+
+void PauseAmbientForMenuPreview();
+
+void UpdateRadioMenuPreview()
+{
+    if (!IsSoundSettingsPreview()) {
+        StopRadioMenuPreview();
+        return;
+    }
+    if (gMenuPreviewStation < 0) return;
+    // Ensure the gameplay sources are paused BEFORE starting the preview.
+    // The ordinary gameplay/ambient events retain their existing resume logic.
+    if (!gWasPaused) {
+        if (gStream) BASS_ChannelPause(gStream);
+        if (gSfxTuningStream) BASS_ChannelPause(gSfxTuningStream);
+        gWasPaused = true;
+    }
+    PauseAmbientForMenuPreview();
+
+    std::unique_ptr<MenuPreviewAudio> ready;
+    {
+        std::lock_guard<std::mutex> lock(gMenuPreviewMutex);
+        ready = std::move(gMenuPreviewReady);
+    }
+    if (ready) {
+        gMenuPreviewActive = std::move(ready);
+        gMenuPreviewVolume = GetMusicVolume();
+        BASS_ChannelSetAttribute(gMenuPreviewActive->stream, BASS_ATTRIB_VOL,
+            RadioVolume(gMenuPreviewVolume));
+        if (!SeekBroadcast(gMenuPreviewActive->stream, StationTimelineMs(gMenuPreviewStation, false),
+            stations[gMenuPreviewStation].name) || !BASS_ChannelPlay(gMenuPreviewActive->stream, FALSE)) {
+            gLog << "Menu preview: playback error " << BASS_ErrorGetCode() << std::endl;
+            StopRadioMenuPreview();
+        } else {
+            gLog << "Menu preview: [" << stations[gMenuPreviewStation].name << "] "
+                 << stations[gMenuPreviewStation].file << std::endl;
+        }
+    }
+    // Menu processing runs even while the world simulation is paused.
+    // Keep the Music Volume slider responsive without retuning/reloading.
+    const int volume = GetMusicVolume();
+    if (gMenuPreviewActive && volume != gMenuPreviewVolume) {
+        gMenuPreviewVolume = volume;
+        BASS_ChannelSetAttribute(gMenuPreviewActive->stream, BASS_ATTRIB_VOL, RadioVolume(volume));
+    }
+    FlushRadioWorkerLogs();
+}
+
 class NoRadioPlugin
 {
 public:
@@ -1151,12 +1329,14 @@ public:
                     gOriginalsFromTop = false; // loaded save: originals resume at a random spot, not the top
                 }
 
+                StopRadioMenuPreview(); // no preview may survive a world reload
                 EnsureBassReady();
             });
 
         Events::gameProcessEvent.Add([]()
             {
                 FlushRadioWorkerLogs();
+                if (!IsSoundSettingsPreview()) StopRadioMenuPreview();
                 DWORD now = GetTickCount();
                 gRadioTime += (double)(now - gLastTick);
                 gLastTick = now;
@@ -1259,8 +1439,8 @@ public:
                 }
                 gActiveVehicleRef = vehicleRef;
 
-                // Pause the new radio while the pause menu is open (avoids clashing
-                // with VC's own radio preview in the audio-settings screen) OR while
+                // Pause gameplay radio while the menu is open (the audio settings
+                // preview has its own BASS stream) OR while
                 // a cutscene / scripted scene is playing — otherwise the radio keeps
                 // blaring under a mission cutscene you triggered from a vehicle.
                 // ms_running covers theatrical cutscenes; the camera's widescreen
@@ -1275,7 +1455,14 @@ public:
                 }
                 else if (!isPaused && gWasPaused) {
                     UpdateVolume();
-                    if (gStream) BASS_ChannelPlay(gStream, FALSE);
+                    if (gStream) {
+                        const bool broadcast = !gAnnouncementPlaying && !gPoliceRadioPlaying &&
+                            gCurrentStation >= 0 && gCurrentStation != gMp3StationIndex;
+                        if (broadcast && !SeekBroadcast(gStream, StationTimelineMs(gCurrentStation, false),
+                            stations[gCurrentStation].name))
+                            StopRadio();
+                        else BASS_ChannelPlay(gStream, FALSE);
+                    }
                     if (gSfxTuningStream && BASS_ChannelIsActive(gSfxTuningStream) == BASS_ACTIVE_PAUSED)
                         BASS_ChannelPlay(gSfxTuningStream, FALSE);
                     gWasPaused = false;
@@ -1481,6 +1668,17 @@ public:
                         // Native police 10 (and other non-music IDs) are never
                         // allowed to become an arbitrary configured music station.
                     }
+                }
+
+                // A broadcast should loop inside BASS, never reload each frame.
+                // Recover a decoder/file failure at the live position, rate-limited.
+                if (gCurrentStation >= 0 && gCurrentStation != gMp3StationIndex &&
+                    gPendingStation < 0 && !gWaitingToPlay &&
+                    (!gStream || BASS_ChannelIsActive(gStream) == BASS_ACTIVE_STOPPED) &&
+                    DWORD(GetTickCount()-gBroadcastRetryTick) >= 2000) {
+                    gBroadcastRetryTick = GetTickCount();
+                    StopRadio();
+                    StartLoadingStation(gCurrentStation);
                 }
 
                 // MP3 PLAYER: advance to next file when current ends

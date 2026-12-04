@@ -2,9 +2,13 @@
 #include "CPad.h"
 #include "CPlayerPed.h"
 #include "RadioPolicy.h"
+#include "RadioPresentation.h"
+#include "CSprite2d.h"
 #include "RadioOccupancy.h"
 #include "CControllerConfigManager.h"
 #include "CMenuManager.h"
+#include "CText.h"
+#include "CFont.h"
 #include "CCutsceneMgr.h"
 #include "CCamera.h"
 #include <cstring>
@@ -343,6 +347,404 @@ static void InstallNativeTuningHooks()
     }
 }
 
+// GTA III's native radio preference is a signed byte and its track IDs
+// overlap arbitrary custom station indices. Keep the actual menu selection
+// separately, using a legal proxy for stock wrap logic and settings saves.
+extern bool RequestRadioMenuPreview(int station);
+extern void StopRadioMenuPreview();
+extern void UpdateRadioMenuPreview();
+extern int RadioMenuStationCount();
+extern const std::string& RadioMenuStationName(int station);
+extern bool UseUniformMenuRadioHighlight();
+extern bool UseMenuRadioSelectionSquare();
+extern bool DrawRadioStationLogo(const std::string& stationName, float x, float y,
+                                 float w, float h, const CRGBA& modulation);
+
+static bool gMenuPreviewHooksInstalled = false;
+static int gMenuSelection = RadioPolicy::Unassigned;
+static bool gMenuNativePlaylist = false;
+static bool gMenuDrawing = false;
+static bool gMenuLogoHooksInstalled = false;
+using RadioPresentation::Rect;
+static float gRadioRowAdvance = RadioPresentation::StockRowAdvance;
+static Rect gStockFirst{};
+struct MenuLogoHit { Rect rect; int station; };
+static MenuLogoHit gExtraHits[RadioPresentation::RowCapacity]{};
+static int gExtraHitCount = 0;
+static bool gExtraMouseCaptured = false;
+
+static bool SoundMenuActive() {
+    return RadioPolicy::MenuPreviewAllowed(FrontEndMenuManager.m_bMenuActive,
+        FrontEndMenuManager.m_nCurrentMenuPage == MENUPAGE_SOUND_SETTINGS,
+        FrontEndMenuManager.m_bWantToLoad || FrontEndMenuManager.m_bWantToRestart);
+}
+
+// Used by native navigation and the added row. Keep custom IDs out of both
+// CMenuManager's signed byte and the native streamed-track table.
+static void PlayMenuSelection(cDMAudio* self, unsigned char loop)
+{
+    const int count = RadioMenuStationCount();
+    CMenuManager::m_nPrefsRadioStation = char(RadioPolicy::MenuNativeProxy(gMenuSelection, count, gMenuNativePlaylist));
+    if (gMenuNativePlaylist && gMenuSelection == count) {
+        StopRadioMenuPreview();
+        self->PlayFrontEndTrack(RadioPolicy::NativeMp3, loop);
+    } else {
+        self->StopFrontEndTrack();
+        RequestRadioMenuPreview(gMenuSelection);
+    }
+}
+
+enum class MenuTune { Direct, Enter, Next, Step };
+static void TuneMenu(cDMAudio* self, unsigned char track, unsigned char loop, MenuTune action)
+{
+    const int count = RadioMenuStationCount();
+    if (!loop || !SoundMenuActive() || count <= 0 || track > RadioPolicy::NativeMp3) {
+        StopRadioMenuPreview();
+        self->PlayFrontEndTrack(track, loop);
+        return;
+    }
+    gMenuNativePlaylist = self->IsMP3RadioChannelAvailable();
+    const int native = RadioPolicy::MenuNativeSelection(track, count, gMenuNativePlaylist);
+    const bool valid = gMenuSelection >= 0 &&
+        gMenuSelection < RadioPolicy::MenuCount(count, gMenuNativePlaylist);
+    if (action == MenuTune::Step || action == MenuTune::Next) {
+        const int previousProxy = RadioPolicy::MenuNativeProxy(gMenuSelection, count, gMenuNativePlaylist);
+        const int direction = action == MenuTune::Next ? 1 :
+            RadioPolicy::MenuDirection(previousProxy, track, gMenuNativePlaylist);
+        gMenuSelection = valid ? RadioPolicy::MenuStep(gMenuSelection, direction, count, gMenuNativePlaylist) :
+            (native >= 0 ? native : RadioPolicy::MenuStep(-1, direction, count, gMenuNativePlaylist));
+    } else if (action == MenuTune::Direct || !valid) {
+        // Mouse clicks on a stock icon or Restore Defaults select that slot.
+        // Unconfigured slots cannot expose native police/mission streams.
+        gMenuSelection = native >= 0 ? native : (valid ? gMenuSelection : 0);
+    }
+    PlayMenuSelection(self, loop);
+}
+static void __fastcall Hook_MenuPlayFrontEndTrack(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Direct);
+}
+static void __fastcall Hook_MenuEnter(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Enter);
+}
+static void __fastcall Hook_MenuNext(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Next);
+}
+static void __fastcall Hook_MenuStep(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Step);
+}
+static void __fastcall Hook_MenuStopFrontEndTrack(cDMAudio* self, void*)
+{
+    StopRadioMenuPreview();
+    self->StopFrontEndTrack();
+}
+
+static void __fastcall Hook_MenuProcess(CMenuManager* self, void*)
+{
+    self->Process();
+    if (!FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bWantToLoad ||
+        FrontEndMenuManager.m_bWantToRestart)
+        gMenuSelection = RadioPolicy::Unassigned;
+    if (!SoundMenuActive()) {
+        gExtraHitCount = 0;
+        gExtraMouseCaptured = false;
+    }
+    UpdateRadioMenuPreview(); // pause menu AND main frontend, even with no player
+}
+
+// Draw's radio action (case 16) looks up FEA_FM0..9 via a shared CText call.
+// Replace only those names with the configured station name. For extra stations
+// suppress the stock icon highlight by using a draw-only sentinel AFTER lookup.
+// Restore the valid preference before returning to input or native audio.
+static wchar_t* __fastcall Hook_MenuStationText(CText* self, void*, const char* key)
+{
+    const int count = RadioMenuStationCount();
+    if (gMenuDrawing && SoundMenuActive() && key && std::strlen(key) == 7 &&
+        std::memcmp(key, "FEA_FM", 6) == 0 && key[6] >= '0' && key[6] <= '9' &&
+        gMenuSelection >= 0 && gMenuSelection < count) {
+        static wchar_t name[128];
+        const std::string label = RadioPresentation::SafeLabel(RadioMenuStationName(gMenuSelection));
+        AsciiToUnicode(label.c_str(), name);
+        if (gMenuSelection >= RadioPolicy::NativeMp3)
+            CMenuManager::m_nPrefsRadioStation = 127; // Draw's icon compares only; never saved
+        return name;
+    }
+    return self->Get(key);
+}
+// A text tile is preferable to claiming that a renamed station still uses
+// its original logo. Restore font settings so later native menu items are
+// unaffected; PrintString queues glyphs for the normal frontend font pass.
+static void DrawMenuNameTile(const std::string& name, Rect rect, bool selected)
+{
+    const float padX = rect.w/30.0f, padY = rect.h/30.0f;
+    const bool uniform = UseUniformMenuRadioHighlight();
+    const auto style = RadioPresentation::MenuLogoHighlight(uniform, UseMenuRadioSelectionSquare(), selected);
+    // Name tiles have no actual artwork. Keep their background legible, but
+    // only draw a white border when the same policy would outline a logo.
+    if (uniform) {
+        const CRGBA edge = style.outline ? CRGBA(255,255,255,255) : CRGBA(180,70,70,170);
+        CSprite2d::DrawRect(CRect(rect.x+padX, rect.y+padY,
+                                rect.x+rect.w-padX, rect.y+rect.h-padY), edge);
+    }
+    CSprite2d::DrawRect(CRect(rect.x+padX*2, rect.y+padY*2,
+                            rect.x+rect.w-padX*2, rect.y+rect.h-padY*2), CRGBA(16,16,16,190));
+
+    const CFontDetails saved = CFont::Details;
+    CFont::SetFontStyle(FONT_BANK);
+    CFont::SetPropOn();
+    CFont::SetBackgroundOff();
+    CFont::SetJustifyOff();
+    CFont::SetRightJustifyOff();
+    CFont::SetCentreOn();
+    CFont::SetSlant(0.0f);
+    CFont::SetDropShadowPosition(0);
+    CFont::SetAlphaFade(255.0f);
+    CFont::SetColor(uniform
+        ? (selected ? CRGBA(255,255,255,255) : CRGBA(235,180,180,220))
+        : CRGBA(style.r,style.g,style.b,style.a));
+    const float available = rect.w - padX*6;
+    CFont::SetCentreSize(rect.w);
+    const std::string label = RadioPresentation::SafeLabel(name, 24);
+    // Split at a central word boundary when possible; fit each line without
+    // allowing the font to wrap outside the tile.
+    size_t split = label.size() > 8 ? label.rfind(' ', label.size()/2) : std::string::npos;
+    if (split == 0 || split == std::string::npos) {
+        split = label.size() > 8 ? label.find(' ', label.size()/2) : std::string::npos;
+        if (split == label.size()-1) split = std::string::npos;
+    }
+    const auto printLine = [&](const std::string& line, float y) {
+        wchar_t wide[32]{};
+        AsciiToUnicode(line.c_str(), wide);
+        const float sx = rect.w/125.0f, sy = rect.h/90.0f;
+        CFont::SetScale(sx, sy);
+        const float width = CFont::GetStringWidth(wide, true);
+        if (width > available) CFont::SetScale(sx*available/width, sy);
+        CFont::PrintString(rect.x+rect.w*0.5f, y, wide);
+    };
+    if (split != std::string::npos) {
+        printLine(label.substr(0, split), rect.y+rect.h*0.22f);
+        printLine(label.substr(split+1), rect.y+rect.h*0.52f);
+    } else {
+        printLine(label, rect.y+rect.h*0.35f);
+    }
+    CFont::Details = saved;
+}
+
+static void DrawMenuSelectionOutline(Rect rect)
+{
+    // Identical square for PNG artwork and the already-bound native sprite.
+    const float bx = rect.w/60.0f, by = rect.h/60.0f;
+    const CRGBA white(255,255,255,255);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+rect.w,rect.y+by),white);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y+rect.h-by,rect.x+rect.w,rect.y+rect.h),white);
+    CSprite2d::DrawRect(CRect(rect.x,rect.y,rect.x+bx,rect.y+rect.h),white);
+    CSprite2d::DrawRect(CRect(rect.x+rect.w-bx,rect.y,rect.x+rect.w,rect.y+rect.h),white);
+}
+
+static bool TryDrawMenuLogo(const std::string& name, Rect rect, bool selected)
+{
+    const float px = rect.w/15.0f, py = rect.h/15.0f;
+    const auto style = RadioPresentation::MenuLogoHighlight(UseUniformMenuRadioHighlight(),
+        UseMenuRadioSelectionSquare(), selected);
+    if (!DrawRadioStationLogo(name, rect.x+px, rect.y+py, rect.w-2*px,
+                              rect.h-2*py, CRGBA(style.r,style.g,style.b,style.a)))
+        return false;
+    if (style.outline) DrawMenuSelectionOutline(rect);
+    return true;
+}
+
+// Never reload or replace the frontend texture: this sprite may already be
+// modified by a custom menu TXD. Only change its vertex modulation and overlay.
+static void DrawMenuNativeLogo(CSprite2d* sprite, Rect rect, bool selected, const CRGBA& original)
+{
+    const auto style = RadioPresentation::NativeLogoHighlight(UseUniformMenuRadioHighlight(),
+        UseMenuRadioSelectionSquare(), selected, {original.r,original.g,original.b,original.a,false});
+    sprite->Draw(rect.x,rect.y,rect.w,rect.h,CRGBA(style.r,style.g,style.b,style.a));
+    if (style.outline) DrawMenuSelectionOutline(rect);
+}
+
+static void DrawMenuCustomLogo(const std::string& name, Rect rect, bool selected)
+{
+    if (!TryDrawMenuLogo(name, rect, selected)) DrawMenuNameTile(name, rect, selected);
+}
+
+static void DrawExtraMenuRow()
+{
+    const int count = RadioMenuStationCount();
+    const int pages = RadioPresentation::PageCount(count);
+    gExtraHitCount = 0;
+    if (!pages) return;
+    const int page = RadioPresentation::ExtraPage(gMenuSelection, count);
+    for (int col = 0; col < RadioPresentation::PageCapacity(count); ++col) {
+        const int station = RadioPresentation::ExtraStation(page, col, count);
+        if (station < 0) break;
+        const Rect rect = RadioPresentation::ExtraTile(gStockFirst, col);
+        DrawMenuCustomLogo(RadioMenuStationName(station), rect, gMenuSelection == station);
+        gExtraHits[gExtraHitCount++] = {rect, station};
+    }
+    if (pages > 1) {
+        for (int dir : {-1, 1}) {
+            const Rect rect = RadioPresentation::ExtraTile(gStockFirst, dir < 0 ? 8 : 9);
+            DrawMenuNameTile(dir < 0 ? "PREV" : "NEXT", rect, false);
+            gExtraHits[gExtraHitCount++] = {rect, RadioPresentation::OtherPageStation(page, dir, count)};
+        }
+    }
+}
+
+// The nine stock broadcast Draw calls (not the optional native MP3 icon) are
+// distinct, verified CALL sites. Retain the game's own sprite for stock names
+// without a PNG override; never reuse the old stock logo for a renamed slot.
+template<int Slot>
+static void __fastcall Hook_MenuLogo(CSprite2d* self, void*, float x, float y, float w, float h,
+                                    const CRGBA& color)
+{
+    const int count = RadioMenuStationCount();
+    if (!gMenuDrawing || !SoundMenuActive() || count <= 0) {
+        self->Draw(x,y,w,h,color);
+        return;
+    }
+    if (w <= 0.0f || h <= 0.0f) return;
+    const Rect rect{x,y,w,h};
+    if (Slot == 0) gStockFirst = rect;
+    if (Slot < count) {
+        const std::string& name = RadioMenuStationName(Slot);
+        if (RadioPresentation::UsesStockLogo(Slot, name)) {
+            // An explicitly supplied PNG can replace even an unrenamed logo.
+            if (!TryDrawMenuLogo(name,rect,gMenuSelection == Slot))
+                DrawMenuNativeLogo(self,rect,gMenuSelection == Slot,color);
+        } else {
+            DrawMenuCustomLogo(name, rect, gMenuSelection == Slot);
+        }
+    }
+    if (Slot == RadioPresentation::FirstExtra-1) DrawExtraMenuRow();
+}
+
+static void __fastcall Hook_MenuButtons(CMenuManager* self, void*)
+{
+    // Native icon clicks use the LMB rising edge (0x48685A..0x486895).
+    // Consume only a click on one of the exact additional drawn rectangles,
+    // including its release, so no native menu action can see that click.
+    bool& down = CPad::NewMouseControllerState.lmb;
+    bool& oldDown = CPad::OldMouseControllerState.lmb;
+    const bool savedDown = down, savedOldDown = oldDown;
+    int hit = RadioPolicy::Unassigned;
+    if (!SoundMenuActive()) gExtraMouseCaptured = false;
+    if (SoundMenuActive() && down && !oldDown && self->m_bShowMouse) {
+        for (int i = 0; i < gExtraHitCount; ++i) {
+            if (gExtraHits[i].rect.Contains(float(self->m_nMousePosX), float(self->m_nMousePosY))) {
+                hit = gExtraHits[i].station;
+                gExtraMouseCaptured = true;
+                break;
+            }
+        }
+    }
+    const bool consume = gExtraMouseCaptured;
+    if (consume) down = oldDown = false;
+    self->ProcessButtonPresses();
+    if (consume) {
+        down = savedDown;
+        oldDown = savedOldDown;
+        if (!savedDown) gExtraMouseCaptured = false;
+    }
+    if (SoundMenuActive() && hit >= RadioPresentation::FirstExtra && hit < RadioMenuStationCount()) {
+        gMenuSelection = hit;
+        // Give keyboard/controller left/right immediate ownership of the row.
+        for (int i = 0; i < NUM_ENTRIES; ++i) {
+            if (aScreens[MENUPAGE_SOUND_SETTINGS].m_aEntries[i].m_nAction == MENUACTION_RADIO) {
+                self->m_nCurrentMenuEntry = i;
+                break;
+            }
+        }
+        gMenuNativePlaylist = DMAudio.IsMP3RadioChannelAvailable();
+        DMAudio.PlayFrontEndSound(152, 0); // same click as native station icons
+        PlayMenuSelection(&DMAudio, 1);
+    }
+}
+
+static void __fastcall Hook_MenuDraw(CMenuManager* self, void*)
+{
+    const char saved = CMenuManager::m_nPrefsRadioStation;
+    gExtraHitCount = 0;
+    const int count = RadioMenuStationCount();
+    if (SoundMenuActive() && count > 0) {
+        gMenuNativePlaylist = DMAudio.IsMP3RadioChannelAvailable();
+        if (gMenuSelection < 0 || gMenuSelection >= RadioPolicy::MenuCount(count,gMenuNativePlaylist)) {
+            const int native = RadioPolicy::MenuNativeSelection(saved, count, gMenuNativePlaylist);
+            gMenuSelection = native >= 0 ? native : 0;
+        }
+        CMenuManager::m_nPrefsRadioStation = char(RadioPolicy::MenuNativeProxy(
+            gMenuSelection, count, gMenuNativePlaylist));
+        if (gMenuLogoHooksInstalled && count > RadioPresentation::FirstExtra)
+            gRadioRowAdvance = RadioPresentation::StockRowAdvance + RadioPresentation::ExtraRowAdvance;
+    }
+    gMenuDrawing = true;
+    self->Draw();
+    gMenuDrawing = false;
+    gRadioRowAdvance = RadioPresentation::StockRowAdvance;
+    CMenuManager::m_nPrefsRadioStation = saved;
+}
+
+static void InstallMenuPreviewHooks()
+{
+    // Verified against the original 1.0 US IDB: icon click, restore defaults,
+    // sound-page entry, select, left/right; back/exit; game and frontend ticks.
+    const unsigned playSites[] = {0x4869FF, 0x4875F4, 0x4877B0, 0x487C08, 0x4881A6};
+    const unsigned stopSites[] = {0x48711A, 0x487CD2, 0x4888DF};
+    const unsigned processSites[] = {0x48C8A4, 0x48E721};
+    const auto matches = [](unsigned address, unsigned original) {
+        BYTE actual[5]{};
+        BYTE expected[5]{0xE8};
+        const int relative = static_cast<int>(original) - static_cast<int>(address + 5);
+        std::memcpy(expected + 1, &relative, sizeof(relative));
+        injector::ReadMemoryRaw(address, actual, sizeof(actual), true);
+        return std::memcmp(actual, expected, sizeof(actual)) == 0;
+    };
+    // All-or-nothing avoids mixing native and custom previews when another
+    // menu plugin owns one of the paths. Never patch the function entries.
+    for (unsigned address : playSites) if (!matches(address, 0x57CC80)) return;
+    for (unsigned address : stopSites) if (!matches(address, 0x57CCB0)) return;
+    for (unsigned address : processSites) if (!matches(address, 0x485100)) return;
+    if (!matches(0x47BD47, 0x52C5A0) || !matches(0x47AB12, 0x47AE00)) return;
+    injector::MakeCALL(0x4869FF, Hook_MenuPlayFrontEndTrack, true);
+    injector::MakeCALL(0x4875F4, Hook_MenuPlayFrontEndTrack, true);
+    injector::MakeCALL(0x4877B0, Hook_MenuEnter, true);
+    injector::MakeCALL(0x487C08, Hook_MenuNext, true);
+    injector::MakeCALL(0x4881A6, Hook_MenuStep, true);
+    for (unsigned address : stopSites) injector::MakeCALL(address, Hook_MenuStopFrontEndTrack, true);
+    for (unsigned address : processSites) injector::MakeCALL(address, Hook_MenuProcess, true);
+    injector::MakeCALL(0x47BD47, Hook_MenuStationText, true);
+    injector::MakeCALL(0x47AB12, Hook_MenuDraw, true);
+    gMenuPreviewHooksInstalled = true;
+
+    // Extension is optional as a unit: if another ASI owns any of these
+    // render/input sites, keep the working independent preview/name selector.
+    const unsigned logoSites[] = {
+        0x47DB4A, 0x47DC7A, 0x47DDAA, 0x47DEDA, 0x47E00A,
+        0x47E13A, 0x47E26A, 0x47E39A, 0x47E4CA
+    };
+    for (unsigned address : logoSites) if (!matches(address, 0x51ECE0)) return;
+    if (!matches(0x4852FC, 0x4856F0)) return;
+    // Draw's radio-row-only advance is FLD [rowY]; FADD [70.0]; FSTP [rowY].
+    // Repoint just that operand, not the shared 70.0 constant. Both following
+    // item painting and their native hit-tests then move with the same row.
+    const BYTE advanceExpected[] = {0xD8,0x05,0xFC,0x34,0x5F,0x00};
+    BYTE advanceActual[sizeof(advanceExpected)]{};
+    injector::ReadMemoryRaw(0x47F0CB, advanceActual, sizeof(advanceActual), true);
+    if (std::memcmp(advanceActual, advanceExpected, sizeof(advanceActual)) != 0) return;
+    injector::MakeCALL(logoSites[0], Hook_MenuLogo<0>, true);
+    injector::MakeCALL(logoSites[1], Hook_MenuLogo<1>, true);
+    injector::MakeCALL(logoSites[2], Hook_MenuLogo<2>, true);
+    injector::MakeCALL(logoSites[3], Hook_MenuLogo<3>, true);
+    injector::MakeCALL(logoSites[4], Hook_MenuLogo<4>, true);
+    injector::MakeCALL(logoSites[5], Hook_MenuLogo<5>, true);
+    injector::MakeCALL(logoSites[6], Hook_MenuLogo<6>, true);
+    injector::MakeCALL(logoSites[7], Hook_MenuLogo<7>, true);
+    injector::MakeCALL(logoSites[8], Hook_MenuLogo<8>, true);
+    injector::MakeCALL(0x4852FC, Hook_MenuButtons, true);
+    const float* advance = &gRadioRowAdvance;
+    injector::WriteMemoryRaw(0x47F0CD, &advance, sizeof(advance), true);
+    gMenuLogoHooksInstalled = true;
+}
+
 // ---- Native GTA III bridge-announcement interception ----
 // GTA III does not have VC's opcode 057D. The industrial/commercial-passed
 // opcodes call cDMAudio::PlayRadioAnnouncement(13/14) at 0x57CC60.
@@ -469,6 +871,7 @@ public:
         ApplyRadioSuppression(true);
         InstallNativeTuningHooks();
         InstallEarlyWheelHook();
+        InstallMenuPreviewHooks();
 
         // Watch the sole CRunningScript::Process -> ProcessOneCommand call for
         // opcodes 041E (mission radio-station changes),
@@ -495,6 +898,10 @@ public:
                     gLog << "RadioHooks: pre-mapping scroll capture "
                         << (gEarlyWheelHookInstalled ? "ACTIVE" : "signature mismatch (late fallback)")
                         << std::endl;
+                    gLog << "RadioHooks: configured audio-settings preview "
+                        << (gMenuPreviewHooksInstalled ? "ACTIVE" : "signature mismatch (native preview retained)") << std::endl;
+                    gLog << "RadioHooks: expanded station logo row "
+                        << (gMenuLogoHooksInstalled ? "ACTIVE" : "signature mismatch (stock icons retained)") << std::endl;
                     gLog << "RadioHooks: native radio suppression; GTA III bridge hook at 0x57CC60 "
                          << (gScriptIntegrationEnabled ? "ACTIVE" : "DISABLED") << std::endl;
                     gLog.flush();
