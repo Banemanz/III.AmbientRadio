@@ -874,9 +874,7 @@ static bool GenerateDefaultINI(const std::string& iniPath)
     out << "[STATIONICONS]\n";
     out << "# Optional icon mapping: Station Name | textureName (loads RadioHud\\textureName.png; .png suffix optional)\n";
     out << "# HEAD RADIO | head\n";
-    out << "# FROG FM | frog\n";
-    out << "# BALLS FM | balls\n";
-    out << "# Without a mapping, PNGs are matched by station name (e.g. frog_fm.png or frog.png).\n";
+    out << "# Without a mapping, PNGs are matched by station name (e.g. head_radio.png or head.png).\n";
     std::string contents = out.str();
     DWORD written = 0;
     BOOL ok = WriteFile(iniHandle, contents.data(), (DWORD)contents.size(), &written, nullptr);

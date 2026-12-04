@@ -70,6 +70,4 @@ CHATTERBOX FM | audio\CHAT.wav
 [STATIONICONS]
 # Optional icon mapping: Station Name | textureName (loads RadioHud\textureName.png; .png suffix optional)
 # HEAD RADIO | head
-# FROG FM | frog
-# BALLS FM | balls
-# Without a mapping, PNGs are matched by station name (e.g. frog_fm.png or frog.png).
+# Without a mapping, PNGs are matched by station name (e.g. head_radio.png or head.png).
