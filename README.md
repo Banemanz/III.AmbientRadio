@@ -24,7 +24,13 @@ HEAD RADIO | audio\HEAD.mp3
 DOUBLE CLEF FM | audio\CLASS.wav
 ```
 
-Keep the first nine entries in the stock GTA III station order shown in the generated INI. The stock audio settings menu now previews those configured station files through BASS, including MP3 replacements, and responds to the Music Volume slider. It stops when leaving the audio settings screen; the gameplay radio remains paused during the menu. The menu's native nine broadcast slots and optional native MP3 PLAYER selection are unchanged; additional custom stations remain selectable in gameplay only. Paths are used exactly as written (no extension fallback). New INIs have comments explaining every setting. The included `III.AmbientRadio.ini.example` is a reference for existing installations; existing files are never overwritten.
+Keep the first nine entries in the stock GTA III station order shown in the generated INI for the stock icons and mission radio IDs. Append any additional stations below them (e.g. `BALLS FM | audio\balls.wav`). In **Audio Settings**, select the radio station row and use left/right or the normal select action to cycle through every configured broadcast and the optional native MP3 PLAYER. The value shows the configured station name; extra stations have no stock logo, but can be heard just like the originals. Clicking the stock logos still selects the corresponding slot. Preview uses BASS and responds to the Music Volume slider, stops when leaving Audio Settings, and does not retune the player's custom gameplay station. Extra menu selections are not written into GTA III's native settings byte. Paths are used exactly as written (no extension fallback). New INIs have comments explaining every setting. The included `III.AmbientRadio.ini.example` is a reference for existing installations; existing files are never overwritten.
+
+### Looping and WAV compatibility
+
+IMA/DVI ADPCM (WAV format 0x11) mono and stereo stations are decoded incrementally into a seekable PCM view shared by the player, NPC and menu preview. No transcoding, new DLL, full-station memory expansion, or new INI setting is required. The loop covers the complete audio data; a valid final-block `fact` sample count trims encoder padding, while impossible or prematurely short counts are ignored and logged. Other BASS-supported file formats retain their original path and playback method.
+
+The global broadcast clock continues while the game is paused. Decoder handoffs and resumes calculate the live position at playback time, and switching between nearby cars playing the same station retains the existing decoder. A configured `[STARTOFFSET]` is still a first-play cue for a new game, not a loop endpoint. Check the log for the selected decoder, requested position, full duration and seek failures if a station still restarts early.
 
 ## What this branch changes
 
@@ -49,13 +55,15 @@ The Actions build can verify compilation, not actual GTA III audio. Test with on
 4. While a custom station is ON in a civilian car, confirm no stock police dispatch or second station is audible; cycle all stations including MP3 and RADIO OFF. Try F9. Enter a real police car and verify legitimate dispatch, with and without a usable `audio/police.mp3`.
 5. Trigger a mission-passed tune and story bridge unlock while in a normal car. Check both `COMOPEN.WAV` and `SUBOPEN.WAV` and optional MP3 overrides.
 6. Test police/emergency and `[NORADIO]` vehicles, cutscenes, new game and save loading. Open Audio Settings on foot and in a car, select an explicitly configured MP3 station, adjust Music Volume, switch between WAV/ADF/MP3 slots rapidly, leave the sound page, and resume gameplay. No duplicate native radio or preview after leaving the menu.
-7. Stand near several NPC-driven vehicles, approach, pass, turn around and enter one. Check the 20-unit range, distance rolloff, panning, and station handoff.
-8. Review `III.AmbientRadio.log` for missing BASS files, failed decoder streams, native-hook signature mismatches or unexpected reloads.
+7. Add a tenth station, then several more, and cycle the Audio Settings radio row both ways (with and without the native MP3 folder). Check configured names, audible previews, stock icon clicks, Restore Defaults, wrapping, backing out and no gameplay-station change.
+8. Stand near several NPC-driven vehicles, approach, pass, turn around and enter one. Check the 20-unit range, distance rolloff, panning, and station handoff. Assign two nearby vehicles the same IMA ADPCM station and switch nearest source; the music must not restart.
+9. Test a known short mono/stereo IMA ADPCM WAV to hear multiple complete loops; try a long station across retunes, pause and re-entry. Confirm no early loop, and compare the logged duration with the source file.
+10. Review `III.AmbientRadio.log` for missing BASS files, failed decoder streams, native-hook signature mismatches or unexpected reloads.
 
 The mod only supports GTA III 1.0 US native addresses. BASS is required: if you manually install just the ASI, copy an appropriately licensed `bass.dll` alongside it.
 
 ## Limits
 
-Built for **GTA III 1.0 US**. GitHub Actions checks compilation, source invariants, and a headless C++ vehicle assignment / ADF-loader regression test; gameplay sound, mission events, and interactions with other audio mods require in-game testing. Please check `new chat/HANDOFF.md` for technical details and test cases.
+Built for **GTA III 1.0 US**. GitHub Actions checks compilation, source invariants, and headless C++ vehicle assignment, expanded menu, ADF-loader and IMA ADPCM streaming regression tests; gameplay sound, mission events, and interactions with other audio mods require in-game testing. Please check `new chat/HANDOFF.md` for technical details and test cases.
 
 BASS is a third-party library from Un4seen; review its [license](https://www.un4seen.com/bass.html) for your distribution/use.

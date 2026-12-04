@@ -40,8 +40,8 @@ RadioSwitchNextPad=0
 
 [STATIONS]
 # Station Name | exact relative path (.wav, .mp3 or .adf). No automatic extension substitution.
-# Keep the first nine entries in GTA III station order for the stock audio-settings preview.
-# Additional stations can be appended for in-car/NPC radio; the stock menu has nine broadcast slots.
+# Keep the first nine entries in GTA III station order for stock icons and mission IDs.
+# Append custom stations here; all are selectable in Audio Settings and gameplay.
 HEAD RADIO | audio\HEAD.wav
 DOUBLE CLEF FM | audio\CLASS.wav
 K-JAH | audio\KJAH.wav

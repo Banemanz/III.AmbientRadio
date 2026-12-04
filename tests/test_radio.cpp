@@ -21,16 +21,36 @@ int main()
     assert(MapScriptStation(10, 20, 19) == Unassigned); // even with custom station 10
     assert(MapScriptStation(11, 20, 19) == Off);
     assert(MapScriptStation(13, 20, 19) == Unassigned);
-    // Native menu station IDs map to configured broadcast files, not file
-    // extensions or the separate optional MP3 PLAYER playlist.
-    for (int n = 0; n < 9; ++n) assert(MenuPreviewStation(n, 20, 19) == n);
-    assert(MenuPreviewStation(8, 8, -1) == Unassigned);
-    assert(MenuPreviewStation(2, 3, 2) == Unassigned);
-    assert(MenuPreviewStation(9, 20, 19) == Unassigned);
-    assert(MenuPreviewStation(10, 20, 19) == Unassigned);
-    assert(MenuPreviewStation(11, 20, 19) == Unassigned);
-    assert(MenuPreviewStation(13, 20, 19) == Unassigned);
-    assert(MenuPreviewStation(-1, 20, 19) == Unassigned);
+    // Native IDs stay distinct from arbitrary custom station indices.
+    for (int n = 0; n < 9; ++n) assert(MenuNativeSelection(n, 20, true) == n);
+    assert(MenuNativeSelection(8, 8, false) == Unassigned);
+    assert(MenuNativeSelection(9, 20, true) == 20);
+    assert(MenuNativeSelection(9, 20, false) == Unassigned);
+    assert(MenuNativeSelection(10, 20, true) == Unassigned);
+    assert(MenuNativeSelection(13, 20, true) == Unassigned);
+    assert(MenuStep(8, 1, 10, false) == 9); // appended Balls FM
+    assert(MenuStep(9, 1, 10, false) == 0);
+    assert(MenuStep(0, -1, 10, false) == 9);
+    assert(MenuStep(9, -1, 10, false) == 8);
+    assert(MenuStep(9, 1, 10, true) == 10); // native folder MP3 follows custom
+    assert(MenuStep(10, 1, 10, true) == 0);
+    assert(MenuStep(0, -1, 10, true) == 10);
+    assert(MenuStep(10, -1, 10, true) == 9);
+    assert(MenuStep(0, 1, 0, false) == Unassigned);
+    // Simulate native 9/10-slot stepping with a safe proxy and arbitrary
+    // virtual station counts (including indices over signed-byte range).
+    for (bool playlist : {false, true}) for (int count : {1, 8, 9, 10, 140}) {
+        int total = MenuCount(count, playlist), stock = 9 + int(playlist);
+        for (int selected = 0; selected < total; ++selected) {
+            int proxy = MenuNativeProxy(selected, count, playlist);
+            assert(proxy >= 0 && proxy < stock);
+            for (int dir : {-1, 1}) {
+                int result = (proxy+dir+stock)%stock;
+                assert(MenuDirection(proxy, result, playlist) == dir);
+                assert(MenuStep(selected, dir, count, playlist) == (selected+dir+total)%total);
+            }
+        }
+    }
     assert(MenuPreviewAllowed(true, true, false));
     assert(!MenuPreviewAllowed(true, false, false));
     assert(!MenuPreviewAllowed(false, true, false));

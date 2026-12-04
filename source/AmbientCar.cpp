@@ -11,6 +11,7 @@
 #include "RadioOccupancy.h"
 #include "RadioFileLoader.h"
 #include "bass\bass.h"
+#include "RadioStream.h"
 #include <string>
 #include <vector>
 #include <map>
@@ -29,7 +30,6 @@ struct RadioStation {
     std::string file;
 };
 extern std::vector<RadioStation> stations;
-extern double gRadioTime;
 extern std::string gGameFolder;
 extern std::ofstream gLog;
 extern void QueueRadioWorkerLog(const std::string& message);
@@ -142,7 +142,7 @@ static float CalcVolume(float distance)
 }
 
 // Everything heavy runs here — file I/O, decoding, stream creation, FX setup
-static void AmbientLoadThread(int stationIndex, unsigned int generation, double timelineSnapshot, DWORD startedAt)
+static void AmbientLoadThread(int stationIndex, unsigned int generation)
 {
     if (stationIndex < 0 || stationIndex >= (int)stations.size()) return;
     auto fail = [&]() {
@@ -181,8 +181,7 @@ static void AmbientLoadThread(int stationIndex, unsigned int generation, double 
         ownedAdfBuffer = std::move(buf);
     }
     else {
-        stream = BASS_StreamCreateFile(FALSE, fullPath.c_str(), 0, 0,
-            BASS_SAMPLE_LOOP);
+        stream = OpenBroadcastFile(fullPath);
 
         if (!stream) {
             QueueRadioWorkerLog("Ambient: BASS error " + std::to_string(BASS_ErrorGetCode()));
@@ -195,16 +194,6 @@ static void AmbientLoadThread(int stationIndex, unsigned int generation, double 
         BASS_StreamFree(stream);
         return;
     }
-    // Same station clock as the interior radio, compensating for load latency.
-    QWORD totalBytes = BASS_ChannelGetLength(stream, BASS_POS_BYTE);
-    double totalMs = BASS_ChannelBytes2Seconds(stream, totalBytes) * 1000.0;
-    if (totalMs > 0.0) {
-        double seekMs = fmod(timelineSnapshot + (DWORD)(GetTickCount() - startedAt), totalMs);
-        if (seekMs < 0.0) seekMs += totalMs;
-        QWORD seekBytes = BASS_ChannelSeconds2Bytes(stream, seekMs / 1000.0);
-        BASS_ChannelSetPosition(stream, seekBytes, BASS_POS_BYTE);
-    }
-
     // Optional built-in BASS DX8 effects for an exterior car/small-speaker sound.
     // These stay in bass.dll (no bass_fx add-on) and can be toggled in the INI.
     if (gAmbientRadioParamEq) {
@@ -276,8 +265,12 @@ static void StartAmbientLoad(int stationIndex, int vehicleRef)
         gAmbientVehicleRef = vehicleRef;
         gAmbientLoadingInProgress.store(true, std::memory_order_release);
     }
-    const double timeline = StationTimelineMs(stationIndex, false);
-    std::thread(AmbientLoadThread, stationIndex, gen, timeline, GetTickCount()).detach();
+    try {
+        std::thread(AmbientLoadThread, stationIndex, gen).detach();
+    } catch (...) {
+        StopAmbientStream();
+        gAmbientRetryAfter.store(GetTickCount()+2000, std::memory_order_release);
+    }
 }
 
 extern bool gAmbientRadioEnabled;
@@ -385,6 +378,14 @@ static void ProcessAmbientRadio()
         sCachedVehicleRef = -1;
         return;
     }
+    // A different car playing the same broadcast changes spatial position,
+    // not the station decoder. Do not reopen or seek the music at intersections.
+    if (gAmbientVehicleRef != sCachedVehicleRef && gAmbientLoadingStation == station &&
+        (gAmbientStream || gAmbientLoadingInProgress.load(std::memory_order_acquire) ||
+         gAmbientStreamReady.load(std::memory_order_acquire))) {
+        gAmbientVehicleRef = sCachedVehicleRef;
+        sRetryVehicleRef = sCachedVehicleRef;
+    }
     if (gAmbientVehicleRef != sCachedVehicleRef || gAmbientLoadingStation != station) {
         if (HasAmbientWork()) StopAmbientStream(); // invalidate old ready or loading source
         if (sRetryVehicleRef != sCachedVehicleRef) {
@@ -416,7 +417,8 @@ static void ProcessAmbientRadio()
         if (!gAmbientStream) return;
         BASS_ChannelSetAttribute(gAmbientStream, BASS_ATTRIB_VOL, volume);
         BASS_ChannelSetAttribute(gAmbientStream, BASS_ATTRIB_PAN, pan);
-        if (!BASS_ChannelPlay(gAmbientStream, FALSE)) {
+        if (!SeekBroadcast(gAmbientStream, StationTimelineMs(station, false), stations[station].name) ||
+            !BASS_ChannelPlay(gAmbientStream, FALSE)) {
             StopAmbientStream();
             gAmbientRetryAfter.store(GetTickCount() + 2000, std::memory_order_release);
             return;
@@ -430,7 +432,12 @@ static void ProcessAmbientRadio()
 
     if (gAmbientStream) {
         if (gAmbientWasPaused) {
-            BASS_ChannelPlay(gAmbientStream, FALSE);
+            if (!SeekBroadcast(gAmbientStream, StationTimelineMs(station, false), stations[station].name) ||
+                !BASS_ChannelPlay(gAmbientStream, FALSE)) {
+                StopAmbientStream();
+                gAmbientRetryAfter.store(now+2000, std::memory_order_release);
+                return;
+            }
             gAmbientWasPaused = false;
         } else if (BASS_ChannelIsActive(gAmbientStream) == BASS_ACTIVE_STOPPED) {
             StopAmbientStream();

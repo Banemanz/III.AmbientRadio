@@ -5,6 +5,8 @@
 #include "RadioOccupancy.h"
 #include "CControllerConfigManager.h"
 #include "CMenuManager.h"
+#include "CText.h"
+#include "CFont.h"
 #include "CCutsceneMgr.h"
 #include "CCamera.h"
 #include <cstring>
@@ -343,26 +345,71 @@ static void InstallNativeTuningHooks()
     }
 }
 
-// The native audio settings screen sends station IDs to PlayFrontEndTrack,
-// which otherwise bypasses the configured files and our BASS decoder.
-// Patch only the verified menu CALL sites, preserving all mission/frontend
-// music outside the radio preview (including the native MP3 PLAYER slot).
-extern bool RequestRadioMenuPreview(unsigned char nativeStation);
+// GTA III's native radio preference is a signed byte and its track IDs
+// overlap arbitrary custom station indices. Keep the actual menu selection
+// separately, using a legal proxy for stock wrap logic and settings saves.
+extern bool RequestRadioMenuPreview(int station);
 extern void StopRadioMenuPreview();
 extern void UpdateRadioMenuPreview();
+extern int RadioMenuStationCount();
+extern const std::string& RadioMenuStationName(int station);
 
 static bool gMenuPreviewHooksInstalled = false;
+static int gMenuSelection = RadioPolicy::Unassigned;
+static bool gMenuNativePlaylist = false;
+static bool gMenuDrawing = false;
 
-static void __fastcall Hook_MenuPlayFrontEndTrack(cDMAudio* self, void*, unsigned char track, unsigned char loop)
-{
-    if (loop && RequestRadioMenuPreview(track)) {
-        self->StopFrontEndTrack(); // stop any prior native menu sample
-        return;
-    }
-    StopRadioMenuPreview();
-    self->PlayFrontEndTrack(track, loop); // unconfigured/non-radio/native playlist
+static bool SoundMenuActive() {
+    return RadioPolicy::MenuPreviewAllowed(FrontEndMenuManager.m_bMenuActive,
+        FrontEndMenuManager.m_nCurrentMenuPage == MENUPAGE_SOUND_SETTINGS,
+        FrontEndMenuManager.m_bWantToLoad || FrontEndMenuManager.m_bWantToRestart);
 }
 
+enum class MenuTune { Direct, Enter, Next, Step };
+static void TuneMenu(cDMAudio* self, unsigned char track, unsigned char loop, MenuTune action)
+{
+    const int count = RadioMenuStationCount();
+    if (!loop || !SoundMenuActive() || count <= 0 || track > RadioPolicy::NativeMp3) {
+        StopRadioMenuPreview();
+        self->PlayFrontEndTrack(track, loop);
+        return;
+    }
+    gMenuNativePlaylist = self->IsMP3RadioChannelAvailable();
+    const int native = RadioPolicy::MenuNativeSelection(track, count, gMenuNativePlaylist);
+    const bool valid = gMenuSelection >= 0 &&
+        gMenuSelection < RadioPolicy::MenuCount(count, gMenuNativePlaylist);
+    if (action == MenuTune::Step || action == MenuTune::Next) {
+        const int previousProxy = RadioPolicy::MenuNativeProxy(gMenuSelection, count, gMenuNativePlaylist);
+        const int direction = action == MenuTune::Next ? 1 :
+            RadioPolicy::MenuDirection(previousProxy, track, gMenuNativePlaylist);
+        gMenuSelection = valid ? RadioPolicy::MenuStep(gMenuSelection, direction, count, gMenuNativePlaylist) :
+            (native >= 0 ? native : RadioPolicy::MenuStep(-1, direction, count, gMenuNativePlaylist));
+    } else if (action == MenuTune::Direct || !valid) {
+        // Mouse clicks on a stock icon or Restore Defaults select that slot.
+        // Unconfigured slots cannot expose native police/mission streams.
+        gMenuSelection = native >= 0 ? native : (valid ? gMenuSelection : 0);
+    }
+    CMenuManager::m_nPrefsRadioStation = char(RadioPolicy::MenuNativeProxy(gMenuSelection, count, gMenuNativePlaylist));
+    if (gMenuNativePlaylist && gMenuSelection == count) {
+        StopRadioMenuPreview();
+        self->PlayFrontEndTrack(RadioPolicy::NativeMp3, loop); // native folder MP3 PLAYER
+    } else {
+        self->StopFrontEndTrack();
+        RequestRadioMenuPreview(gMenuSelection);
+    }
+}
+static void __fastcall Hook_MenuPlayFrontEndTrack(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Direct);
+}
+static void __fastcall Hook_MenuEnter(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Enter);
+}
+static void __fastcall Hook_MenuNext(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Next);
+}
+static void __fastcall Hook_MenuStep(cDMAudio* self, void*, unsigned char track, unsigned char loop) {
+    TuneMenu(self, track, loop, MenuTune::Step);
+}
 static void __fastcall Hook_MenuStopFrontEndTrack(cDMAudio* self, void*)
 {
     StopRadioMenuPreview();
@@ -372,7 +419,40 @@ static void __fastcall Hook_MenuStopFrontEndTrack(cDMAudio* self, void*)
 static void __fastcall Hook_MenuProcess(CMenuManager* self, void*)
 {
     self->Process();
+    if (!FrontEndMenuManager.m_bMenuActive || FrontEndMenuManager.m_bWantToLoad ||
+        FrontEndMenuManager.m_bWantToRestart)
+        gMenuSelection = RadioPolicy::Unassigned;
     UpdateRadioMenuPreview(); // pause menu AND main frontend, even with no player
+}
+
+// Draw's radio action (case 16) looks up FEA_FM0..9 via a shared CText call.
+// Replace only those names with the configured station name. For extra stations
+// suppress the stock icon highlight by using a draw-only sentinel AFTER lookup.
+// Restore the valid preference before returning to input or native audio.
+static wchar_t* __fastcall Hook_MenuStationText(CText* self, void*, const char* key)
+{
+    const int count = RadioMenuStationCount();
+    if (gMenuDrawing && SoundMenuActive() && key && std::strlen(key) == 7 &&
+        std::memcmp(key, "FEA_FM", 6) == 0 && key[6] >= '0' && key[6] <= '9' &&
+        gMenuSelection >= 0 && gMenuSelection < count) {
+        static wchar_t name[128];
+        std::string label = RadioMenuStationName(gMenuSelection).substr(0, 48);
+        // GTA's GXT font treats ~ sequences as formatting/input tokens.
+        for (char& ch : label) if (ch == '~' || static_cast<unsigned char>(ch) < 32) ch = ' ';
+        AsciiToUnicode(label.c_str(), name);
+        if (gMenuSelection >= RadioPolicy::NativeMp3)
+            CMenuManager::m_nPrefsRadioStation = 127; // Draw's icon compares only; never saved
+        return name;
+    }
+    return self->Get(key);
+}
+static void __fastcall Hook_MenuDraw(CMenuManager* self, void*)
+{
+    const char saved = CMenuManager::m_nPrefsRadioStation;
+    gMenuDrawing = true;
+    self->Draw();
+    gMenuDrawing = false;
+    CMenuManager::m_nPrefsRadioStation = saved;
 }
 
 static void InstallMenuPreviewHooks()
@@ -395,9 +475,16 @@ static void InstallMenuPreviewHooks()
     for (unsigned address : playSites) if (!matches(address, 0x57CC80)) return;
     for (unsigned address : stopSites) if (!matches(address, 0x57CCB0)) return;
     for (unsigned address : processSites) if (!matches(address, 0x485100)) return;
-    for (unsigned address : playSites) injector::MakeCALL(address, Hook_MenuPlayFrontEndTrack, true);
+    if (!matches(0x47BD47, 0x52C5A0) || !matches(0x47AB12, 0x47AE00)) return;
+    injector::MakeCALL(0x4869FF, Hook_MenuPlayFrontEndTrack, true);
+    injector::MakeCALL(0x4875F4, Hook_MenuPlayFrontEndTrack, true);
+    injector::MakeCALL(0x4877B0, Hook_MenuEnter, true);
+    injector::MakeCALL(0x487C08, Hook_MenuNext, true);
+    injector::MakeCALL(0x4881A6, Hook_MenuStep, true);
     for (unsigned address : stopSites) injector::MakeCALL(address, Hook_MenuStopFrontEndTrack, true);
     for (unsigned address : processSites) injector::MakeCALL(address, Hook_MenuProcess, true);
+    injector::MakeCALL(0x47BD47, Hook_MenuStationText, true);
+    injector::MakeCALL(0x47AB12, Hook_MenuDraw, true);
     gMenuPreviewHooksInstalled = true;
 }
 

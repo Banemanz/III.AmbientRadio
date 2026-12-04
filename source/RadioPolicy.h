@@ -59,11 +59,30 @@ inline int MapScriptStation(int native, int count, int mp3) {
     if (native >= 0 && native < NativeMp3 && native < count && native != mp3) return native;
     return Unassigned; // police/native announcements never index custom stations
 }
-// The stock audio-settings screen exposes nine fixed broadcast slots (0..8).
-// Its optional folder-based MP3 PLAYER and non-radio frontend tracks are native.
-inline int MenuPreviewStation(int native, int count, int mp3) {
-    return native >= 0 && native < NativeMp3 && native < count && native != mp3
-        ? native : Unassigned;
+// Frontend selection uses an int index independent of the native char/track
+// IDs. The optional native MP3 playlist occupies the final menu position.
+inline int MenuCount(int broadcasts, bool playlist) {
+    return broadcasts + (playlist ? 1 : 0);
+}
+inline int MenuStep(int selected, int direction, int broadcasts, bool playlist) {
+    const int count = MenuCount(broadcasts, playlist);
+    if (count <= 0) return Unassigned;
+    if (selected < 0 || selected >= count) return direction < 0 ? count-1 : 0;
+    if (direction < 0) return selected == 0 ? count-1 : selected-1;
+    return selected+1 == count ? 0 : selected+1;
+}
+inline int MenuNativeSelection(int native, int broadcasts, bool playlist) {
+    if (native == NativeMp3) return playlist ? broadcasts : Unassigned;
+    return native >= 0 && native < NativeMp3 && native < broadcasts ? native : Unassigned;
+}
+inline int MenuNativeProxy(int selected, int broadcasts, bool playlist) {
+    if (playlist && selected == broadcasts) return NativeMp3;
+    if (selected >= 0 && selected < broadcasts && selected < NativeMp3) return selected;
+    return 0; // valid native placeholder, never send a custom index to the engine
+}
+inline int MenuDirection(int previousProxy, int nativeResult, bool playlist) {
+    const int count = NativeMp3 + (playlist ? 1 : 0);
+    return nativeResult == (previousProxy+count-1)%count ? -1 : 1;
 }
 inline bool MenuPreviewAllowed(bool menuActive, bool soundPage, bool loadingOrRestarting) {
     return menuActive && soundPage && !loadingOrRestarting;

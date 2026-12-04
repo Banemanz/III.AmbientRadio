@@ -12,6 +12,7 @@ root = Path(__file__).resolve().parents[1]
 main = (root / "source/Main.cpp").read_text(encoding="utf-8")
 ambient = (root / "source/AmbientCar.cpp").read_text(encoding="utf-8")
 switch = (root / "source/Switch.cpp").read_text(encoding="utf-8")
+stream = (root / "source/RadioStream.h").read_text(encoding="utf-8")
 vehicles = (root / "source/RadioVehicles.cpp").read_text(encoding="utf-8")
 policy = (root / "source/RadioPolicy.h").read_text(encoding="utf-8")
 occupancy = (root / "source/RadioOccupancy.h").read_text(encoding="utf-8")
@@ -125,22 +126,22 @@ require("gRetuneCounter = 0;" in main and
         "Clear stale native retune crackle even when stock stream is already OFF")
 # GTA III audio settings owns its preview separately from in-vehicle audio.
 require(all(address in switch for address in ("0x4869FF", "0x4875F4", "0x4877B0", "0x487C08", "0x4881A6",
-        "0x48711A", "0x487CD2", "0x4888DF", "0x48C8A4", "0x48E721")) and
+        "0x48711A", "0x487CD2", "0x4888DF", "0x48C8A4", "0x48E721", "0x47BD47", "0x47AB12")) and
         "InstallMenuPreviewHooks();" in switch and
         "self->StopFrontEndTrack();" in switch and
         "self->PlayFrontEndTrack(track, loop);" in switch and
-        "self->Process();\n    UpdateRadioMenuPreview();" in switch,
+        "self->Process();" in switch and "UpdateRadioMenuPreview();" in switch,
         "Hook the actual native preview, stop, and frontend/pause process CALL sites")
 preview = main[main.index("struct MenuPreviewAudio"):main.index("class NoRadioPlugin")]
 require("MENUPAGE_SOUND_SETTINGS" in preview and "MenuPreviewAllowed" in preview and
         "if (!IsSoundSettingsPreview())" in preview and "StopRadioMenuPreview();" in preview,
         "Preview must stop outside the audio settings page and on load/restart")
 require("gGameFolder + stations[station].file" in preview and "ResolveStationFile" not in main and
-        "BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, BASS_SAMPLE_LOOP)" in preview,
+        "OpenBroadcastFile(path)" in preview and "BASS_StreamCreateFile(FALSE, path.c_str(), 0, 0, flags)" in stream,
         "Use exact configured MP3/WAV station file, not a native stream or extension fallback")
 require("gMenuPreviewActive" in preview and "gActiveStreamBuffer" not in preview and
         "gCurrentStation =" not in preview and "gPendingStation =" not in preview and
-        "StationTimelineMs(station, false)" in preview and
+        "StationTimelineMs(gMenuPreviewStation, false)" in preview and
         "gMenuPreviewGeneration.fetch_add" in preview and "if (!cancelled()) gMenuPreviewReady" in preview,
         "Independent preview channel, no gameplay retune and stale-worker publication guard")
 require("if (stream) BASS_StreamFree(stream)" in preview and
@@ -150,6 +151,18 @@ require(preview.index("PauseAmbientForMenuPreview();", preview.index("void Updat
         preview.index("BASS_ChannelPlay(gMenuPreviewActive->stream") and
         "BASS_ChannelPause(gStream)" in preview and "RadioVolume(volume)" in preview,
         "Pause gameplay sound before preview and apply live volume slider")
+require("Hook_MenuStationText" in switch and "Hook_MenuStep" in switch and
+        "Hook_MenuNext" in switch and "MenuNativeProxy" in switch and
+        "CMenuManager::m_nPrefsRadioStation = saved;" in switch,
+        "Expanded menu uses independent indices, real INI names and restores the native preference")
+require("OpenBroadcastFile(fullPath)" in main and "OpenBroadcastFile(fullPath)" in ambient and
+        "SeekBroadcast" in main and "SeekBroadcast" in ambient and
+        "STREAMFILE_NOBUFFER" in stream and "BASS_POS_LOOP" in stream and "BASS_POS_END" in stream,
+        "All broadcast sources use shared seekable ADPCM and full-file looping")
+require("gAmbientVehicleRef = sCachedVehicleRef;" in ambient and
+        "gAmbientLoadingStation == station" in ambient and
+        "RadioClockMs()" in main,
+        "Same-station vehicle changes retain the decoder and the menu clock advances independently")
 default_ini = main[main.index("static bool GenerateDefaultINI("):main.index("static void LoadINI()")]
 generated = "".join(ast.literal_eval(x) for x in re.findall(r'out << ("(?:[^"\\]|\\.)*");', default_ini))
 require(generated == (root / "III.AmbientRadio.ini.example").read_text(encoding="utf-8"),
